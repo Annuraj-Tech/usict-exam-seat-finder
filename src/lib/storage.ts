@@ -244,42 +244,29 @@ function findTypoSuggestions(
   normalizedQuery: string,
   candidates: Array<{ displayValue: string; searchKey: string; isName: boolean }>
 ): string[] {
-  if (!normalizedQuery || normalizedQuery.length < 3) return [];
+  const compact = normalizedQuery.replace(/\s+/g, "");
+  if (!compact || compact.length < 4 || !/^\d+$/.test(compact)) return [];
 
-  const isNumericQuery = /^\d+$/.test(normalizedQuery.replace(/\s+/g, ""));
   const scored: Array<{ displayValue: string; score: number }> = [];
   const seen = new Set<string>();
 
   for (const c of candidates) {
-    if (seen.has(c.displayValue)) continue;
+    if (c.isName || seen.has(c.displayValue)) continue;
 
-    if (isNumericQuery && !c.isName) {
-      const dist = levenshteinDistance(normalizedQuery, c.searchKey);
-      if (dist <= 1) {
+    const dist = levenshteinDistance(compact, c.searchKey);
+    if (dist <= 1) {
+      seen.add(c.displayValue);
+      scored.push({ displayValue: c.displayValue, score: dist });
+      continue;
+    }
+    if (compact.length >= 6) {
+      const prefixLen = Math.max(5, compact.length - 2);
+      if (
+        c.searchKey.startsWith(compact.slice(0, prefixLen)) &&
+        Math.abs(c.searchKey.length - compact.length) <= 1
+      ) {
         seen.add(c.displayValue);
-        scored.push({ displayValue: c.displayValue, score: dist });
-        continue;
-      }
-      if (normalizedQuery.length >= 6) {
-        // Similar prefix or suffix (e.g. swapped/changed 1-2 trailing digits or missing last digit)
-        const prefixLen = Math.max(5, normalizedQuery.length - 2);
-        if (
-          c.searchKey.startsWith(normalizedQuery.slice(0, prefixLen)) &&
-          Math.abs(c.searchKey.length - normalizedQuery.length) <= 1
-        ) {
-          seen.add(c.displayValue);
-          scored.push({ displayValue: c.displayValue, score: dist + 0.5 });
-        }
-      }
-    } else if (!isNumericQuery && c.isName) {
-      const words = c.searchKey.split(" ");
-      const minWordDist = Math.min(
-        levenshteinDistance(normalizedQuery, c.searchKey),
-        ...words.map((w) => levenshteinDistance(normalizedQuery, w))
-      );
-      if (minWordDist <= 2) {
-        seen.add(c.displayValue);
-        scored.push({ displayValue: c.displayValue, score: minWordDist });
+        scored.push({ displayValue: c.displayValue, score: dist + 0.5 });
       }
     }
   }
@@ -299,8 +286,10 @@ function matchSeatsInMemory(
   exact: boolean;
   suggestions: string[];
 } {
-  const normalized = query.replace(/\s+/g, " ").trim().toLowerCase();
-  if (!normalized) return { matches: [], exact: false, suggestions: [] };
+  const compact = query.replace(/\s+/g, "").trim();
+  if (!compact || !/^\d+$/.test(compact)) {
+    return { matches: [], exact: false, suggestions: [] };
+  }
 
   const roomMap = new Map<string, RoomLayout>();
   for (const r of rooms) {
@@ -312,8 +301,10 @@ function matchSeatsInMemory(
     room: roomMap.get(`${seat.examId}:${seat.pageNumber}`) ?? null,
   });
 
-  // 1. Exact match (enrollment number or full name)
-  const exactMatches = seats.filter((s) => s.searchKey === normalized);
+  const numericSeats = seats.filter((s) => !s.isName);
+
+  // 1. Exact enrollment number match
+  const exactMatches = numericSeats.filter((s) => s.searchKey === compact);
   if (exactMatches.length > 0) {
     return {
       matches: sortSeatMatchesBySchedule(exactMatches.map(attachRoom)).slice(0, 50),
@@ -322,27 +313,23 @@ function matchSeatsInMemory(
     };
   }
 
-  // 2. Partial substring or multi-token match
-  const tokens = normalized.split(" ").filter(Boolean);
-  const partialMatches = seats.filter((s) => {
-    if (s.searchKey.includes(normalized)) return true;
-    if (tokens.length > 1) {
-      return tokens.every((tok) => s.searchKey.includes(tok));
+  // 2. Partial numeric match (only for >= 5 digits)
+  if (compact.length >= 5) {
+    const partialMatches = numericSeats.filter((s) =>
+      s.searchKey.includes(compact)
+    );
+    if (partialMatches.length > 0) {
+      const attached = sortSeatMatchesBySchedule(partialMatches.map(attachRoom));
+      return {
+        matches: attached.slice(0, 20),
+        exact: false,
+        suggestions: [],
+      };
     }
-    return false;
-  });
-
-  if (partialMatches.length > 0) {
-    const attached = sortSeatMatchesBySchedule(partialMatches.map(attachRoom));
-    return {
-      matches: attached.slice(0, 20),
-      exact: false,
-      suggestions: [],
-    };
   }
 
-  // 3. Typo / 1-digit fallback suggestions
-  const suggestions = findTypoSuggestions(normalized, seats);
+  // 3. 1-digit typo / prefix fallback suggestions
+  const suggestions = findTypoSuggestions(compact, numericSeats);
   return {
     matches: [],
     exact: false,
@@ -759,7 +746,8 @@ export async function findSeats(
   }
 
   const releaseWindowMode = await getReleaseWindowMode();
-  const normalized = query.replace(/\s+/g, " ").trim().toLowerCase();
+  const compactQuery = query.replace(/\s+/g, "").trim();
+  const isValidEnrollment = /^\d+$/.test(compactQuery);
 
   if (backend === "postgres") {
     const pool = await ensurePgSchema();
@@ -773,7 +761,7 @@ export async function findSeats(
     const activeShiftCount = dsRes.rows.length;
     const examTitles = Array.from(new Set(dsRes.rows.map((r) => String(r.exam_title))));
 
-    if (!normalized) {
+    if (!compactQuery || !isValidEnrollment) {
       return {
         results: [],
         expiredCount: 0,
@@ -788,25 +776,22 @@ export async function findSeats(
       };
     }
 
-    // 1. Exact match (fetch up to 50 shifts so chronological sort sees all)
+    // 1. Exact enrollment number match (fetch up to 50 shifts so chronological sort sees all)
     const exactRes = await pool.query(
-      `SELECT payload FROM seating_seats WHERE search_key = $1 LIMIT 50`,
-      [normalized]
+      `SELECT payload FROM seating_seats WHERE is_name = FALSE AND search_key = $1 LIMIT 50`,
+      [compactQuery]
     );
     const exact = exactRes.rows.length > 0;
     let seatRows = exactRes.rows;
 
-    // 2. Partial fallback
-    if (!exact) {
-      const tokens = normalized.split(" ").filter(Boolean);
-      const conditions = tokens.map((_, idx) => `search_key LIKE $${idx + 1}`);
-      const params = tokens.map((t) => `%${t}%`);
+    // 2. Partial enrollment fallback (for >= 5 digits)
+    if (!exact && compactQuery.length >= 5) {
       const partialRes = await pool.query(
         `SELECT payload FROM seating_seats
-         WHERE ${conditions.join(" AND ")}
-         ORDER BY (CASE WHEN search_key LIKE $${tokens.length + 1} THEN 0 ELSE 1 END), display_value ASC
+         WHERE is_name = FALSE AND search_key LIKE $1
+         ORDER BY (CASE WHEN search_key LIKE $2 THEN 0 ELSE 1 END), display_value ASC
          LIMIT 20`,
-        [...params, `${normalized}%`]
+        [`%${compactQuery}%`, `${compactQuery}%`]
       );
       seatRows = partialRes.rows;
     }
@@ -816,12 +801,12 @@ export async function findSeats(
     );
 
     let suggestions: string[] = [];
-    if (matchedSeats.length === 0 && normalized.length >= 3) {
+    if (matchedSeats.length === 0 && compactQuery.length >= 4) {
       const candRes = await pool.query(
-        `SELECT DISTINCT display_value, search_key, is_name FROM seating_seats LIMIT 5000`
+        `SELECT DISTINCT display_value, search_key, is_name FROM seating_seats WHERE is_name = FALSE LIMIT 5000`
       );
       suggestions = findTypoSuggestions(
-        normalized,
+        compactQuery,
         candRes.rows.map((r) => ({
           displayValue: String(r.display_value),
           searchKey: String(r.search_key),
@@ -889,7 +874,7 @@ export async function findSeats(
       : readLocalState();
 
   const examTitles = Array.from(new Set(state.datasets.map((d) => d.examTitle)));
-  const result = matchSeatsInMemory(normalized, state.seats, state.rooms);
+  const result = matchSeatsInMemory(compactQuery, state.seats, state.rooms);
   const evaluated = evaluateSeatsAgainstWindow(
     result.matches,
     releaseWindowMode,

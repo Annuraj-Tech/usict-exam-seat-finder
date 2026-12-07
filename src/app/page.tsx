@@ -11,7 +11,11 @@ interface HomePageProps {
 
 export default async function HomePage({ searchParams }: HomePageProps) {
   const params = await searchParams;
-  const q = (params?.roll ?? params?.q ?? "").trim();
+  const rawQuery = (params?.roll ?? params?.q ?? "").trim();
+  const compactQuery = rawQuery.replace(/\s+/g, "");
+  const isInvalidQuery =
+    compactQuery.length > 0 && !/^\d{4,20}$/.test(compactQuery);
+  const lookupQuery = isInvalidQuery ? "" : compactQuery;
 
   let initialData = {
     results: [] as StudentExamResult[],
@@ -26,7 +30,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   };
 
   try {
-    const res = await findSeats(q);
+    const res = await findSeats(lookupQuery);
     initialData = {
       results: res.results,
       expiredCount: res.expiredCount,
@@ -49,11 +53,14 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       initialExamTitles={initialData.examTitles}
       initialReleaseWindowMode={initialData.releaseWindowMode}
       initialServerNowMs={initialData.serverNowMs}
-      initialQuery={q}
+      initialQuery={rawQuery}
       initialResults={initialData.results}
       initialExpiredCount={initialData.expiredCount}
       initialExact={initialData.exact}
       initialSuggestions={initialData.suggestions}
+      initialError={
+        isInvalidQuery ? "Please enter a valid Enrollment Number." : null
+      }
     />
   );
 }

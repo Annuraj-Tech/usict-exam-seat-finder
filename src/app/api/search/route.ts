@@ -5,8 +5,17 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const query = req.nextUrl.searchParams.get("q") ?? "";
-    const result = await findSeats(query);
+    const rawQuery = req.nextUrl.searchParams.get("q") ?? "";
+    const compact = rawQuery.replace(/\s+/g, "").trim();
+
+    if (compact.length > 0 && !/^\d{4,20}$/.test(compact)) {
+      return NextResponse.json(
+        { error: "Please enter a valid Enrollment Number (digits only)." },
+        { status: 400 }
+      );
+    }
+
+    const result = await findSeats(compact);
     return NextResponse.json(result);
   } catch (err) {
     console.error("Search error:", err);

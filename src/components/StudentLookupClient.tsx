@@ -55,6 +55,7 @@ interface StudentLookupClientProps {
   initialExpiredCount?: number;
   initialExact?: boolean;
   initialSuggestions?: string[];
+  initialError?: string | null;
 }
 
 function formatCountdown(remainingMs: number): string {
@@ -83,6 +84,7 @@ export function StudentLookupClient({
   initialExpiredCount = 0,
   initialExact = false,
   initialSuggestions = [],
+  initialError = null,
 }: StudentLookupClientProps) {
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<StudentExamResult[]>(initialResults);
@@ -92,9 +94,11 @@ export function StudentLookupClient({
   );
   const [exact, setExact] = useState(initialExact);
   const [suggestions, setSuggestions] = useState<string[]>(initialSuggestions);
-  const [hasSearched, setHasSearched] = useState(Boolean(initialQuery.trim()));
+  const [hasSearched, setHasSearched] = useState(
+    Boolean(initialQuery.trim()) && !initialError
+  );
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
   const [totalStored, setTotalStored] = useState(initialTotalStudents);
   const [shiftCount, setShiftCount] = useState(initialShiftCount);
   const [examTitles, setExamTitles] = useState<string[]>(initialExamTitles);
@@ -179,6 +183,17 @@ export function StudentLookupClient({
         return;
       }
 
+      const compact = trimmed.replace(/\s+/g, "");
+      if (!/^\d{4,20}$/.test(compact)) {
+        setHasSearched(false);
+        setResults([]);
+        setExpiredCount(0);
+        setSuggestions([]);
+        setFromOfflineCache(null);
+        setError("Please enter a valid Enrollment Number.");
+        return;
+      }
+
       setLoading(true);
       setError(null);
       setHasSearched(true);
@@ -188,10 +203,10 @@ export function StudentLookupClient({
       try {
         const url = new URL(window.location.href);
         url.searchParams.delete("q");
-        url.searchParams.set("roll", trimmed);
+        url.searchParams.set("roll", compact);
         window.history.replaceState({}, "", url.toString());
 
-        const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`);
+        const res = await fetch(`/api/search?q=${encodeURIComponent(compact)}`);
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.error || "Unable to search seating records.");
@@ -483,9 +498,11 @@ export function StudentLookupClient({
                 ref={inputRef}
                 id="seat-search-input"
                 type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Enter Enrollment Number (or Full Name)"
+                placeholder="Enter Enrollment Number"
                 autoComplete="off"
                 autoCorrect="off"
                 spellCheck={false}
@@ -551,7 +568,7 @@ export function StudentLookupClient({
           <div className="mt-4 flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
             <div>
-              <p className="font-semibold">Search Error</p>
+              <p className="font-semibold">Invalid Enrollment Number</p>
               <p className="mt-0.5 text-red-700">{error}</p>
             </div>
           </div>
@@ -596,7 +613,7 @@ export function StudentLookupClient({
               <p className="mt-1.5 text-sm text-slate-600">
                 {totalStored === 0
                   ? "No examination seating schedule has been published yet. Please refer to the official notice board."
-                  : "Please verify your Enrollment Number or search by your full name if your enrollment number is not listed."}
+                  : "Please verify your Enrollment Number and try again."}
               </p>
 
               {suggestions.length > 0 && (
