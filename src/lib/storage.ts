@@ -1,0 +1,1026 @@
+import fs from "node:fs";
+import path from "node:path";
+import { Redis } from "@upstash/redis";
+import { Pool } from "pg";
+import type {
+  ParsedSeatingData,
+  ReleaseWindowMode,
+  RoomLayout,
+  SeatEntry,
+  SeatingDatabaseState,
+  StudentExamResult,
+} from "./types";
+import { evaluateSeatsAgainstWindow, getIstDateKey } from "./exam-window";
+
+const REDIS_KEY = "exam_seat_finder:state:v1";
+const REDIS_SETTINGS_KEY = "exam_seat_finder:settings:v1";
+const REDIS_ANALYTICS_KEY = "exam_seat_finder:analytics:v1";
+const LOCAL_DB_PATH = path.join(process.cwd(), ".data", "seating-db.json");
+const LOCAL_SETTINGS_PATH = path.join(process.cwd(), ".data", "seating-settings.json");
+const LOCAL_ANALYTICS_PATH = path.join(process.cwd(), ".data", "seating-analytics.json");
+
+export type StorageBackend = "postgres" | "redis" | "local-dev-json" | "unconfigured";
+
+let pgPool: Pool | null = null;
+let pgSchemaReady = false;
+
+function isProductionEnv(): boolean {
+  return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
+}
+
+export function getStorageBackendName(): StorageBackend {
+  if (process.env.DATABASE_URL?.trim()) return "postgres";
+  if (
+    process.env.UPSTASH_REDIS_REST_URL?.trim() &&
+    process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+  ) {
+    return "redis";
+  }
+  if (!isProductionEnv()) return "local-dev-json";
+  return "unconfigured";
+}
+
+function assertConfiguredBackend(): Exclude<StorageBackend, "unconfigured"> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") {
+    throw new Error(
+      "Persistent database not configured for production. Set DATABASE_URL (Supabase PostgreSQL) or UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN in Vercel Environment Variables."
+    );
+  }
+  return backend;
+}
+
+function getPgPool(): Pool {
+  if (!pgPool) {
+    const connStr = process.env.DATABASE_URL!.trim();
+    const isLocal =
+      connStr.includes("localhost") || connStr.includes("127.0.0.1");
+    pgPool = new Pool({
+      connectionString: connStr,
+      ssl: isLocal ? undefined : { rejectUnauthorized: false },
+      max: 5,
+    });
+  }
+  return pgPool;
+}
+
+async function ensurePgSchema(): Promise<Pool> {
+  const pool = getPgPool();
+  if (pgSchemaReady) return pool;
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS seating_datasets (
+      exam_id TEXT PRIMARY KEY,
+      exam_title TEXT NOT NULL,
+      date TEXT NOT NULL DEFAULT '',
+      time TEXT NOT NULL DEFAULT '',
+      uploaded_at TEXT NOT NULL,
+      source_filename TEXT NOT NULL,
+      total_pages INTEGER NOT NULL,
+      total_students INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS seating_rooms (
+      exam_id TEXT NOT NULL,
+      page_number INTEGER NOT NULL,
+      room_number TEXT NOT NULL,
+      payload JSONB NOT NULL,
+      PRIMARY KEY (exam_id, page_number)
+    );
+
+    CREATE TABLE IF NOT EXISTS seating_seats (
+      id TEXT PRIMARY KEY,
+      exam_id TEXT NOT NULL,
+      display_value TEXT NOT NULL,
+      search_key TEXT NOT NULL,
+      is_name BOOLEAN NOT NULL DEFAULT FALSE,
+      room_number TEXT NOT NULL,
+      payload JSONB NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS seating_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS seating_analytics (
+      date_key TEXT PRIMARY KEY,
+      lookup_count BIGINT NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_seating_seats_search_key
+      ON seating_seats (search_key);
+
+    CREATE INDEX IF NOT EXISTS idx_seating_seats_exam_id
+      ON seating_seats (exam_id);
+  `);
+
+  pgSchemaReady = true;
+  return pool;
+}
+
+function getRedisClient(): Redis {
+  return new Redis({
+    url: process.env.UPSTASH_REDIS_REST_URL!.trim(),
+    token: process.env.UPSTASH_REDIS_REST_TOKEN!.trim(),
+  });
+}
+
+function emptyState(): SeatingDatabaseState {
+  return {
+    updatedAt: new Date().toISOString(),
+    datasets: [],
+    rooms: [],
+    seats: [],
+  };
+}
+
+function readLocalState(): SeatingDatabaseState {
+  if (!fs.existsSync(LOCAL_DB_PATH)) return emptyState();
+  try {
+    const raw = fs.readFileSync(LOCAL_DB_PATH, "utf-8");
+    return JSON.parse(raw) as SeatingDatabaseState;
+  } catch {
+    return emptyState();
+  }
+}
+
+function writeLocalState(state: SeatingDatabaseState): void {
+  const dir = path.dirname(LOCAL_DB_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(state), "utf-8");
+}
+
+function buildDatasetRecord(parsed: ParsedSeatingData) {
+  const firstRoom = parsed.rooms[0];
+  return {
+    examId: parsed.examId,
+    examTitle: parsed.examTitle,
+    date: firstRoom?.date || "",
+    time: firstRoom?.time || "",
+    uploadedAt: parsed.uploadedAt,
+    sourceFilename: parsed.sourceFilename,
+    totalPages: parsed.totalPages,
+    totalStudents: parsed.totalStudents,
+  };
+}
+
+function parseScheduleTimestamp(dateStr: string, timeStr: string): number {
+  let year = 2000;
+  let month = 1;
+  let day = 1;
+  const isoMatch = dateStr.match(/(\d{4})[./-](\d{1,2})[./-](\d{1,2})/);
+  const dmyMatch = dateStr.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/);
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else if (dmyMatch) {
+    day = Number(dmyMatch[1]);
+    month = Number(dmyMatch[2]);
+    year = dmyMatch[3].length === 2 ? 2000 + Number(dmyMatch[3]) : Number(dmyMatch[3]);
+  }
+
+  let minutes = 0;
+  const tm = timeStr.match(/(\d{1,2}):(\d{2})\s*([AP]\.?M\.?)?/i);
+  if (tm) {
+    let hour = Number(tm[1]);
+    const min = Number(tm[2]);
+    const ampm = (tm[3] ?? "").replace(/\./g, "").toUpperCase();
+    if (ampm === "PM" && hour < 12) hour += 12;
+    if (ampm === "AM" && hour === 12) hour = 0;
+    minutes = hour * 60 + min;
+  }
+
+  return Date.UTC(year, month - 1, day, Math.floor(minutes / 60), minutes % 60);
+}
+
+function sortSeatMatchesBySchedule(
+  matches: Array<{ seat: SeatEntry; room: RoomLayout | null }>
+): Array<{ seat: SeatEntry; room: RoomLayout | null }> {
+  return [...matches].sort((a, b) => {
+    const ta = parseScheduleTimestamp(a.seat.date, a.seat.time);
+    const tb = parseScheduleTimestamp(b.seat.date, b.seat.time);
+    if (ta !== tb) return ta - tb;
+    const roomCmp = a.seat.roomNumber.localeCompare(b.seat.roomNumber);
+    if (roomCmp !== 0) return roomCmp;
+    return a.seat.displayValue.localeCompare(b.seat.displayValue);
+  });
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+  if (Math.abs(a.length - b.length) > 3) return 4;
+
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  const curr = new Array<number>(b.length + 1);
+
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function findTypoSuggestions(
+  normalizedQuery: string,
+  candidates: Array<{ displayValue: string; searchKey: string; isName: boolean }>
+): string[] {
+  if (!normalizedQuery || normalizedQuery.length < 3) return [];
+
+  const isNumericQuery = /^\d+$/.test(normalizedQuery.replace(/\s+/g, ""));
+  const scored: Array<{ displayValue: string; score: number }> = [];
+  const seen = new Set<string>();
+
+  for (const c of candidates) {
+    if (seen.has(c.displayValue)) continue;
+
+    if (isNumericQuery && !c.isName) {
+      const dist = levenshteinDistance(normalizedQuery, c.searchKey);
+      if (dist <= 1) {
+        seen.add(c.displayValue);
+        scored.push({ displayValue: c.displayValue, score: dist });
+        continue;
+      }
+      if (normalizedQuery.length >= 6) {
+        // Similar prefix or suffix (e.g. swapped/changed 1-2 trailing digits or missing last digit)
+        const prefixLen = Math.max(5, normalizedQuery.length - 2);
+        if (
+          c.searchKey.startsWith(normalizedQuery.slice(0, prefixLen)) &&
+          Math.abs(c.searchKey.length - normalizedQuery.length) <= 1
+        ) {
+          seen.add(c.displayValue);
+          scored.push({ displayValue: c.displayValue, score: dist + 0.5 });
+        }
+      }
+    } else if (!isNumericQuery && c.isName) {
+      const words = c.searchKey.split(" ");
+      const minWordDist = Math.min(
+        levenshteinDistance(normalizedQuery, c.searchKey),
+        ...words.map((w) => levenshteinDistance(normalizedQuery, w))
+      );
+      if (minWordDist <= 2) {
+        seen.add(c.displayValue);
+        scored.push({ displayValue: c.displayValue, score: minWordDist });
+      }
+    }
+  }
+
+  scored.sort(
+    (a, b) => a.score - b.score || a.displayValue.localeCompare(b.displayValue)
+  );
+  return scored.slice(0, 5).map((s) => s.displayValue);
+}
+
+function matchSeatsInMemory(
+  query: string,
+  seats: SeatEntry[],
+  rooms: RoomLayout[]
+): {
+  matches: Array<{ seat: SeatEntry; room: RoomLayout | null }>;
+  exact: boolean;
+  suggestions: string[];
+} {
+  const normalized = query.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!normalized) return { matches: [], exact: false, suggestions: [] };
+
+  const roomMap = new Map<string, RoomLayout>();
+  for (const r of rooms) {
+    roomMap.set(`${r.examId}:${r.pageNumber}`, r);
+  }
+
+  const attachRoom = (seat: SeatEntry) => ({
+    seat,
+    room: roomMap.get(`${seat.examId}:${seat.pageNumber}`) ?? null,
+  });
+
+  // 1. Exact match (enrollment number or full name)
+  const exactMatches = seats.filter((s) => s.searchKey === normalized);
+  if (exactMatches.length > 0) {
+    return {
+      matches: sortSeatMatchesBySchedule(exactMatches.map(attachRoom)).slice(0, 50),
+      exact: true,
+      suggestions: [],
+    };
+  }
+
+  // 2. Partial substring or multi-token match
+  const tokens = normalized.split(" ").filter(Boolean);
+  const partialMatches = seats.filter((s) => {
+    if (s.searchKey.includes(normalized)) return true;
+    if (tokens.length > 1) {
+      return tokens.every((tok) => s.searchKey.includes(tok));
+    }
+    return false;
+  });
+
+  if (partialMatches.length > 0) {
+    const attached = sortSeatMatchesBySchedule(partialMatches.map(attachRoom));
+    return {
+      matches: attached.slice(0, 20),
+      exact: false,
+      suggestions: [],
+    };
+  }
+
+  // 3. Typo / 1-digit fallback suggestions
+  const suggestions = findTypoSuggestions(normalized, seats);
+  return {
+    matches: [],
+    exact: false,
+    suggestions,
+  };
+}
+
+export async function getLookupsTodayCount(
+  nowMs = Date.now()
+): Promise<number> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") return 0;
+
+  const dateKey = getIstDateKey(nowMs);
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const res = await pool.query(
+      `SELECT lookup_count FROM seating_analytics WHERE date_key = $1`,
+      [dateKey]
+    );
+    return Number(res.rows[0]?.lookup_count ?? 0);
+  }
+
+  if (backend === "redis") {
+    const val = await getRedisClient().hget<number | string>(
+      REDIS_ANALYTICS_KEY,
+      dateKey
+    );
+    return Number(val ?? 0);
+  }
+
+  if (!fs.existsSync(LOCAL_ANALYTICS_PATH)) return 0;
+  try {
+    const parsed = JSON.parse(
+      fs.readFileSync(LOCAL_ANALYTICS_PATH, "utf-8")
+    ) as { counts?: Record<string, number> };
+    return Number(parsed.counts?.[dateKey] ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+export async function recordSeatLookup(nowMs = Date.now()): Promise<void> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") return;
+
+  const dateKey = getIstDateKey(nowMs);
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    await pool.query(
+      `INSERT INTO seating_analytics (date_key, lookup_count, updated_at)
+       VALUES ($1, 1, NOW())
+       ON CONFLICT (date_key)
+       DO UPDATE SET lookup_count = seating_analytics.lookup_count + 1, updated_at = NOW()`,
+      [dateKey]
+    );
+    return;
+  }
+
+  if (backend === "redis") {
+    await getRedisClient().hincrby(REDIS_ANALYTICS_KEY, dateKey, 1);
+    return;
+  }
+
+  const dir = path.dirname(LOCAL_ANALYTICS_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  let counts: Record<string, number> = {};
+  if (fs.existsSync(LOCAL_ANALYTICS_PATH)) {
+    try {
+      const parsed = JSON.parse(
+        fs.readFileSync(LOCAL_ANALYTICS_PATH, "utf-8")
+      ) as { counts?: Record<string, number> };
+      counts = parsed.counts ?? {};
+    } catch {
+      counts = {};
+    }
+  }
+  counts[dateKey] = Number(counts[dateKey] ?? 0) + 1;
+  fs.writeFileSync(
+    LOCAL_ANALYTICS_PATH,
+    JSON.stringify({ counts }),
+    "utf-8"
+  );
+}
+
+export async function getDatabaseSummary() {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") {
+    return {
+      backend,
+      updatedAt: null as string | null,
+      datasets: [] as SeatingDatabaseState["datasets"],
+      totalRooms: 0,
+      totalStudents: 0,
+      lookupsToday: 0,
+    };
+  }
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const [dsRes, roomCountRes, seatCountRes, lookupsToday] = await Promise.all([
+      pool.query(
+        `SELECT exam_id, exam_title, date, time, uploaded_at, source_filename, total_pages, total_students
+         FROM seating_datasets
+         ORDER BY uploaded_at DESC`
+      ),
+      pool.query(`SELECT COUNT(*)::int AS cnt FROM seating_rooms`),
+      pool.query(`SELECT COUNT(*)::int AS cnt FROM seating_seats`),
+      getLookupsTodayCount(),
+    ]);
+
+    const datasets = dsRes.rows.map((r) => ({
+      examId: r.exam_id as string,
+      examTitle: r.exam_title as string,
+      date: r.date as string,
+      time: r.time as string,
+      uploadedAt: r.uploaded_at as string,
+      sourceFilename: r.source_filename as string,
+      totalPages: Number(r.total_pages),
+      totalStudents: Number(r.total_students),
+    }));
+
+    return {
+      backend,
+      updatedAt: datasets[0]?.uploadedAt ?? null,
+      datasets,
+      totalRooms: Number(roomCountRes.rows[0]?.cnt ?? 0),
+      totalStudents: Number(seatCountRes.rows[0]?.cnt ?? 0),
+      lookupsToday,
+    };
+  }
+
+  const state =
+    backend === "redis"
+      ? ((await getRedisClient().get<SeatingDatabaseState>(REDIS_KEY)) ?? emptyState())
+      : readLocalState();
+  const lookupsToday = await getLookupsTodayCount();
+
+  return {
+    backend,
+    updatedAt: state.datasets.length > 0 ? state.updatedAt : null,
+    datasets: state.datasets,
+    totalRooms: state.rooms.length,
+    totalStudents: state.seats.length,
+    lookupsToday,
+  };
+}
+
+export async function publishSeatingData(
+  parsed: ParsedSeatingData,
+  mode: "replace" | "append"
+): Promise<void> {
+  const backend = assertConfiguredBackend();
+  const datasetRecord = buildDatasetRecord(parsed);
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (mode === "replace") {
+        await client.query("TRUNCATE TABLE seating_seats, seating_rooms, seating_datasets");
+      }
+
+      await client.query(
+        `INSERT INTO seating_datasets (exam_id, exam_title, date, time, uploaded_at, source_filename, total_pages, total_students)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          datasetRecord.examId,
+          datasetRecord.examTitle,
+          datasetRecord.date,
+          datasetRecord.time,
+          datasetRecord.uploadedAt,
+          datasetRecord.sourceFilename,
+          datasetRecord.totalPages,
+          datasetRecord.totalStudents,
+        ]
+      );
+
+      for (const room of parsed.rooms) {
+        await client.query(
+          `INSERT INTO seating_rooms (exam_id, page_number, room_number, payload)
+           VALUES ($1, $2, $3, $4)`,
+          [room.examId, room.pageNumber, room.roomNumber, JSON.stringify(room)]
+        );
+      }
+
+      // Batch insert seats in chunks of 250
+      const chunkSize = 250;
+      for (let i = 0; i < parsed.seats.length; i += chunkSize) {
+        const chunk = parsed.seats.slice(i, i + chunkSize);
+        const values: unknown[] = [];
+        const placeholders: string[] = [];
+        chunk.forEach((s, idx) => {
+          const base = idx * 7;
+          placeholders.push(
+            `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7})`
+          );
+          values.push(
+            s.id,
+            s.examId,
+            s.displayValue,
+            s.searchKey,
+            s.isName,
+            s.roomNumber,
+            JSON.stringify(s)
+          );
+        });
+        await client.query(
+          `INSERT INTO seating_seats (id, exam_id, display_value, search_key, is_name, room_number, payload)
+           VALUES ${placeholders.join(", ")}`,
+          values
+        );
+      }
+
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+    return;
+  }
+
+  let nextState: SeatingDatabaseState;
+  if (mode === "replace") {
+    nextState = {
+      updatedAt: new Date().toISOString(),
+      datasets: [datasetRecord],
+      rooms: parsed.rooms,
+      seats: parsed.seats,
+    };
+  } else {
+    const prev =
+      backend === "redis"
+        ? ((await getRedisClient().get<SeatingDatabaseState>(REDIS_KEY)) ?? emptyState())
+        : readLocalState();
+    nextState = {
+      updatedAt: new Date().toISOString(),
+      datasets: [datasetRecord, ...prev.datasets],
+      rooms: [...prev.rooms, ...parsed.rooms],
+      seats: [...prev.seats, ...parsed.seats],
+    };
+  }
+
+  if (backend === "redis") {
+    await getRedisClient().set(REDIS_KEY, nextState);
+  } else {
+    writeLocalState(nextState);
+  }
+}
+
+export async function clearAllSeatingData(): Promise<void> {
+  const backend = assertConfiguredBackend();
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    await pool.query("TRUNCATE TABLE seating_seats, seating_rooms, seating_datasets");
+    return;
+  }
+
+  if (backend === "redis") {
+    await getRedisClient().del(REDIS_KEY);
+    return;
+  }
+
+  if (fs.existsSync(LOCAL_DB_PATH)) {
+    fs.unlinkSync(LOCAL_DB_PATH);
+  }
+}
+
+export async function deleteDatasetById(examId: string): Promise<void> {
+  const backend = assertConfiguredBackend();
+  const cleanId = examId.trim();
+  if (!cleanId) return;
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`DELETE FROM seating_seats WHERE exam_id = $1`, [cleanId]);
+      await client.query(`DELETE FROM seating_rooms WHERE exam_id = $1`, [cleanId]);
+      await client.query(`DELETE FROM seating_datasets WHERE exam_id = $1`, [cleanId]);
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+    return;
+  }
+
+  const state =
+    backend === "redis"
+      ? ((await getRedisClient().get<SeatingDatabaseState>(REDIS_KEY)) ?? emptyState())
+      : readLocalState();
+
+  const nextState: SeatingDatabaseState = {
+    updatedAt: new Date().toISOString(),
+    datasets: state.datasets.filter((d) => d.examId !== cleanId),
+    rooms: state.rooms.filter((r) => r.examId !== cleanId),
+    seats: state.seats.filter((s) => s.examId !== cleanId),
+  };
+
+  if (backend === "redis") {
+    await getRedisClient().set(REDIS_KEY, nextState);
+  } else {
+    writeLocalState(nextState);
+  }
+}
+
+export function normalizeReleaseWindowMode(raw: unknown): ReleaseWindowMode {
+  if (raw === "90m" || raw === "always" || raw === "30m") return raw;
+  return "30m";
+}
+
+export async function getReleaseWindowMode(): Promise<ReleaseWindowMode> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") return "30m";
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const res = await pool.query(
+      `SELECT value FROM seating_settings WHERE key = 'release_window_mode'`
+    );
+    return normalizeReleaseWindowMode(res.rows[0]?.value);
+  }
+
+  if (backend === "redis") {
+    const val = await getRedisClient().get<{ releaseWindowMode?: string }>(
+      REDIS_SETTINGS_KEY
+    );
+    return normalizeReleaseWindowMode(val?.releaseWindowMode);
+  }
+
+  if (!fs.existsSync(LOCAL_SETTINGS_PATH)) return "30m";
+  try {
+    const parsed = JSON.parse(fs.readFileSync(LOCAL_SETTINGS_PATH, "utf-8")) as {
+      releaseWindowMode?: string;
+    };
+    return normalizeReleaseWindowMode(parsed.releaseWindowMode);
+  } catch {
+    return "30m";
+  }
+}
+
+export async function setReleaseWindowMode(mode: ReleaseWindowMode): Promise<void> {
+  const backend = assertConfiguredBackend();
+  const clean = normalizeReleaseWindowMode(mode);
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    await pool.query(
+      `INSERT INTO seating_settings (key, value, updated_at)
+       VALUES ('release_window_mode', $1, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [clean]
+    );
+    return;
+  }
+
+  if (backend === "redis") {
+    await getRedisClient().set(REDIS_SETTINGS_KEY, { releaseWindowMode: clean });
+    return;
+  }
+
+  const dir = path.dirname(LOCAL_SETTINGS_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(
+    LOCAL_SETTINGS_PATH,
+    JSON.stringify({ releaseWindowMode: clean }),
+    "utf-8"
+  );
+}
+
+export async function findSeats(
+  query: string,
+  nowMs = Date.now()
+): Promise<{
+  results: StudentExamResult[];
+  expiredCount: number;
+  releaseWindowMode: ReleaseWindowMode;
+  serverNowMs: number;
+  exact: boolean;
+  suggestions: string[];
+  totalStoredStudents: number;
+  activeShiftCount: number;
+  examTitles: string[];
+  backend: StorageBackend;
+}> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") {
+    return {
+      results: [],
+      expiredCount: 0,
+      releaseWindowMode: "30m",
+      serverNowMs: nowMs,
+      exact: false,
+      suggestions: [],
+      totalStoredStudents: 0,
+      activeShiftCount: 0,
+      examTitles: [],
+      backend,
+    };
+  }
+
+  const releaseWindowMode = await getReleaseWindowMode();
+  const normalized = query.replace(/\s+/g, " ").trim().toLowerCase();
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const dsRes = await pool.query(
+      `SELECT exam_title, total_students FROM seating_datasets ORDER BY uploaded_at DESC`
+    );
+    const totalStoredStudents = dsRes.rows.reduce(
+      (sum, r) => sum + Number(r.total_students),
+      0
+    );
+    const activeShiftCount = dsRes.rows.length;
+    const examTitles = Array.from(new Set(dsRes.rows.map((r) => String(r.exam_title))));
+
+    if (!normalized) {
+      return {
+        results: [],
+        expiredCount: 0,
+        releaseWindowMode,
+        serverNowMs: nowMs,
+        exact: false,
+        suggestions: [],
+        totalStoredStudents,
+        activeShiftCount,
+        examTitles,
+        backend,
+      };
+    }
+
+    // 1. Exact match (fetch up to 50 shifts so chronological sort sees all)
+    const exactRes = await pool.query(
+      `SELECT payload FROM seating_seats WHERE search_key = $1 LIMIT 50`,
+      [normalized]
+    );
+    const exact = exactRes.rows.length > 0;
+    let seatRows = exactRes.rows;
+
+    // 2. Partial fallback
+    if (!exact) {
+      const tokens = normalized.split(" ").filter(Boolean);
+      const conditions = tokens.map((_, idx) => `search_key LIKE $${idx + 1}`);
+      const params = tokens.map((t) => `%${t}%`);
+      const partialRes = await pool.query(
+        `SELECT payload FROM seating_seats
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY (CASE WHEN search_key LIKE $${tokens.length + 1} THEN 0 ELSE 1 END), display_value ASC
+         LIMIT 20`,
+        [...params, `${normalized}%`]
+      );
+      seatRows = partialRes.rows;
+    }
+
+    const matchedSeats: SeatEntry[] = seatRows.map((r) =>
+      typeof r.payload === "string" ? JSON.parse(r.payload) : (r.payload as SeatEntry)
+    );
+
+    let suggestions: string[] = [];
+    if (matchedSeats.length === 0 && normalized.length >= 3) {
+      const candRes = await pool.query(
+        `SELECT DISTINCT display_value, search_key, is_name FROM seating_seats LIMIT 5000`
+      );
+      suggestions = findTypoSuggestions(
+        normalized,
+        candRes.rows.map((r) => ({
+          displayValue: String(r.display_value),
+          searchKey: String(r.search_key),
+          isName: Boolean(r.is_name),
+        }))
+      );
+    }
+
+    // Fetch matching rooms
+    const roomKeys = Array.from(
+      new Set(matchedSeats.map((s) => `${s.examId}:${s.pageNumber}`))
+    );
+    const roomMap = new Map<string, RoomLayout>();
+    if (roomKeys.length > 0) {
+      const roomsRes = await pool.query(
+        `SELECT exam_id, page_number, payload FROM seating_rooms
+         WHERE exam_id = ANY($1::text[])`,
+        [Array.from(new Set(matchedSeats.map((s) => s.examId)))]
+      );
+      for (const r of roomsRes.rows) {
+        const parsedRoom =
+          typeof r.payload === "string" ? JSON.parse(r.payload) : (r.payload as RoomLayout);
+        roomMap.set(`${r.exam_id}:${r.page_number}`, parsedRoom);
+      }
+    }
+
+    const sortedMatches = sortSeatMatchesBySchedule(
+      matchedSeats.map((seat) => ({
+        seat,
+        room: roomMap.get(`${seat.examId}:${seat.pageNumber}`) ?? null,
+      }))
+    );
+
+    const evaluated = evaluateSeatsAgainstWindow(
+      sortedMatches,
+      releaseWindowMode,
+      nowMs
+    );
+
+    if (evaluated.results.length > 0) {
+      try {
+        await recordSeatLookup(nowMs);
+      } catch {
+        // Non-blocking analytics
+      }
+    }
+
+    return {
+      results: evaluated.results,
+      expiredCount: evaluated.expiredCount,
+      releaseWindowMode,
+      serverNowMs: nowMs,
+      exact,
+      suggestions,
+      totalStoredStudents,
+      activeShiftCount,
+      examTitles,
+      backend,
+    };
+  }
+
+  const state =
+    backend === "redis"
+      ? ((await getRedisClient().get<SeatingDatabaseState>(REDIS_KEY)) ?? emptyState())
+      : readLocalState();
+
+  const examTitles = Array.from(new Set(state.datasets.map((d) => d.examTitle)));
+  const result = matchSeatsInMemory(normalized, state.seats, state.rooms);
+  const evaluated = evaluateSeatsAgainstWindow(
+    result.matches,
+    releaseWindowMode,
+    nowMs
+  );
+
+  if (evaluated.results.length > 0) {
+    try {
+      await recordSeatLookup(nowMs);
+    } catch {
+      // Non-blocking analytics
+    }
+  }
+
+  return {
+    results: evaluated.results,
+    expiredCount: evaluated.expiredCount,
+    releaseWindowMode,
+    serverNowMs: nowMs,
+    exact: result.exact,
+    suggestions: result.suggestions,
+    totalStoredStudents: state.seats.length,
+    activeShiftCount: state.datasets.length,
+    examTitles,
+    backend,
+  };
+}
+
+export interface RoomSummaryItem {
+  examId: string;
+  examTitle: string;
+  pageNumber: number;
+  roomNumber: string;
+  date: string;
+  time: string;
+  studentCount: number;
+}
+
+export async function listPublishedRooms(): Promise<RoomSummaryItem[]> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") return [];
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const res = await pool.query(
+      `SELECT payload FROM seating_rooms ORDER BY exam_id DESC, page_number ASC`
+    );
+    return res.rows.map((r) => {
+      const room =
+        typeof r.payload === "string" ? JSON.parse(r.payload) : (r.payload as RoomLayout);
+      return {
+        examId: room.examId,
+        examTitle: room.examTitle,
+        pageNumber: room.pageNumber,
+        roomNumber: room.roomNumber,
+        date: room.date,
+        time: room.time,
+        studentCount: room.studentCount,
+      };
+    });
+  }
+
+  const state =
+    backend === "redis"
+      ? ((await getRedisClient().get<SeatingDatabaseState>(REDIS_KEY)) ?? emptyState())
+      : readLocalState();
+
+  return state.rooms.map((room) => ({
+    examId: room.examId,
+    examTitle: room.examTitle,
+    pageNumber: room.pageNumber,
+    roomNumber: room.roomNumber,
+    date: room.date,
+    time: room.time,
+    studentCount: room.studentCount,
+  }));
+}
+
+export async function getRoomDetails(
+  examId: string,
+  pageNumber: number
+): Promise<{ room: RoomLayout | null; seats: SeatEntry[] }> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") return { room: null, seats: [] };
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const roomRes = await pool.query(
+      `SELECT payload FROM seating_rooms WHERE exam_id = $1 AND page_number = $2`,
+      [examId, pageNumber]
+    );
+    if (roomRes.rows.length === 0) return { room: null, seats: [] };
+    const room =
+      typeof roomRes.rows[0].payload === "string"
+        ? JSON.parse(roomRes.rows[0].payload)
+        : (roomRes.rows[0].payload as RoomLayout);
+
+    const seatsRes = await pool.query(
+      `SELECT payload FROM seating_seats WHERE exam_id = $1 AND (payload->>'pageNumber')::int = $2`,
+      [examId, pageNumber]
+    );
+    const seats: SeatEntry[] = seatsRes.rows.map((r) =>
+      typeof r.payload === "string" ? JSON.parse(r.payload) : (r.payload as SeatEntry)
+    );
+    return { room, seats };
+  }
+
+  const state =
+    backend === "redis"
+      ? ((await getRedisClient().get<SeatingDatabaseState>(REDIS_KEY)) ?? emptyState())
+      : readLocalState();
+
+  const room =
+    state.rooms.find((r) => r.examId === examId && r.pageNumber === pageNumber) ?? null;
+  const seats = state.seats.filter(
+    (s) => s.examId === examId && s.pageNumber === pageNumber
+  );
+  return { room, seats };
+}
+
+export async function checkDatabaseHealth(): Promise<{
+  ok: boolean;
+  backend: StorageBackend;
+}> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") {
+    return { ok: false, backend };
+  }
+
+  if (backend === "postgres") {
+    const pool = getPgPool();
+    await pool.query("SELECT 1");
+    return { ok: true, backend };
+  }
+
+  if (backend === "redis") {
+    await getRedisClient().ping();
+    return { ok: true, backend };
+  }
+
+  return { ok: true, backend };
+}

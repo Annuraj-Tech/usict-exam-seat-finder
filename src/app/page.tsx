@@ -1,0 +1,59 @@
+import React from "react";
+import { findSeats } from "@/lib/storage";
+import type { ReleaseWindowMode, StudentExamResult } from "@/lib/types";
+import { StudentLookupClient } from "@/components/StudentLookupClient";
+
+export const dynamic = "force-dynamic";
+
+interface HomePageProps {
+  searchParams: Promise<{ roll?: string; q?: string }>;
+}
+
+export default async function HomePage({ searchParams }: HomePageProps) {
+  const params = await searchParams;
+  const q = (params?.roll ?? params?.q ?? "").trim();
+
+  let initialData = {
+    results: [] as StudentExamResult[],
+    expiredCount: 0,
+    releaseWindowMode: "30m" as ReleaseWindowMode,
+    serverNowMs: Date.now(),
+    exact: false,
+    suggestions: [] as string[],
+    totalStoredStudents: 0,
+    activeShiftCount: 0,
+    examTitles: [] as string[],
+  };
+
+  try {
+    const res = await findSeats(q);
+    initialData = {
+      results: res.results,
+      expiredCount: res.expiredCount,
+      releaseWindowMode: res.releaseWindowMode,
+      serverNowMs: res.serverNowMs,
+      exact: res.exact,
+      suggestions: res.suggestions,
+      totalStoredStudents: res.totalStoredStudents,
+      activeShiftCount: res.activeShiftCount,
+      examTitles: res.examTitles,
+    };
+  } catch {
+    // Graceful empty state if DB is temporarily unreachable
+  }
+
+  return (
+    <StudentLookupClient
+      initialTotalStudents={initialData.totalStoredStudents}
+      initialShiftCount={initialData.activeShiftCount}
+      initialExamTitles={initialData.examTitles}
+      initialReleaseWindowMode={initialData.releaseWindowMode}
+      initialServerNowMs={initialData.serverNowMs}
+      initialQuery={q}
+      initialResults={initialData.results}
+      initialExpiredCount={initialData.expiredCount}
+      initialExact={initialData.exact}
+      initialSuggestions={initialData.suggestions}
+    />
+  );
+}

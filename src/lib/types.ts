@@ -1,0 +1,115 @@
+export interface CourseInfo {
+  code: string;
+  title: string;
+  branchSection: string;
+  raw: string;
+}
+
+export interface SeatEntry {
+  id: string;
+  displayValue: string;
+  enrollmentNumber: string | null;
+  studentName: string | null;
+  isName: boolean;
+  searchKey: string;
+  examId: string;
+  examTitle: string;
+  roomNumber: string;
+  pageNumber: number;
+  date: string;
+  time: string;
+  rowLabel: string;
+  rowIndex: number;
+  subColumnIndex: number;
+  subColumnTotal: number;
+  columnPosition: string;
+  branch: string;
+  deskNumber: number;
+  totalDesksInRow: number;
+  gridColIndex: number;
+  courseSummary: string;
+  courses: CourseInfo[];
+}
+
+export interface RoomSubColumnLayout {
+  subColumnIndex: number;
+  branch: string;
+  columnPosition: string;
+  gridColIndex: number;
+  occupiedDesks: number[];
+}
+
+export interface RoomRowLayout {
+  rowLabel: string;
+  rowIndex: number;
+  subColumns: RoomSubColumnLayout[];
+}
+
+export interface RoomLayout {
+  pageNumber: number;
+  examId: string;
+  examTitle: string;
+  roomNumber: string;
+  date: string;
+  time: string;
+  courses: CourseInfo[];
+  rows: RoomRowLayout[];
+  maxDesks: number;
+  studentCount: number;
+}
+
+export interface ParsedSeatingData {
+  examId: string;
+  examTitle: string;
+  uploadedAt: string;
+  sourceFilename: string;
+  totalPages: number;
+  totalStudents: number;
+  rooms: RoomLayout[];
+  seats: SeatEntry[];
+  warnings: string[];
+}
+
+export type ReleaseWindowMode = "30m" | "90m" | "always";
+
+export interface UnlockedExamMatch {
+  status: "unlocked";
+  seat: SeatEntry;
+  room: RoomLayout | null;
+  startTimestampMs: number | null;
+  endTimestampMs: number | null;
+  unlockTimestampMs: number | null;
+}
+
+export interface LockedExamMatch {
+  status: "locked";
+  examId: string;
+  examTitle: string;
+  displayValue: string;
+  isName: boolean;
+  courseSummary: string;
+  date: string;
+  time: string;
+  startTimestampMs: number;
+  endTimestampMs: number;
+  unlockTimestampMs: number;
+  unlockBeforeMinutes: number;
+}
+
+export type StudentExamResult = UnlockedExamMatch | LockedExamMatch;
+
+export interface SeatingDatabaseState {
+  updatedAt: string;
+  datasets: Array<{
+    examId: string;
+    examTitle: string;
+    date: string;
+    time: string;
+    uploadedAt: string;
+    sourceFilename: string;
+    totalPages: number;
+    totalStudents: number;
+  }>;
+  rooms: RoomLayout[];
+  seats: SeatEntry[];
+}
