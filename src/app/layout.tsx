@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "USICT Exam Seat Finder — Instant Room & Desk Lookup",
+  title: "USICT Examination Seating Portal — GGSIPU",
   description:
-    "Scan the notice board QR code and enter your enrollment number or name to find your exact exam hall, row, and desk.",
+    "Official examination hall, row, and desk assignment portal for Guru Gobind Singh Indraprastha University (USICT).",
   icons: {
     icon: "/ipu-emblem.png",
     apple: "/ipu-emblem.png",

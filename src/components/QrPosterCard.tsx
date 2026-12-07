@@ -143,19 +143,20 @@ export function QrPosterCard({ examTitle }: QrPosterCardProps) {
 
       // Header text
       ctx.fillStyle = "#34d399";
-      ctx.font = "bold 28px system-ui, -apple-system, sans-serif";
+      ctx.font = "bold 26px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(
-        "NOTICE BOARD • STUDENT QUICK LOOKUP",
+        "OFFICIAL EXAMINATION NOTICE BOARD • USICT",
         W / 2,
         headerTop + 62
       );
 
       ctx.fillStyle = "#ffffff";
-      ctx.font = "800 60px system-ui, -apple-system, sans-serif";
-      ctx.fillText("FIND YOUR EXAM SEAT", W / 2, headerTop + 136);
+      ctx.font = "800 54px system-ui, -apple-system, sans-serif";
+      ctx.fillText("EXAMINATION SEATING PORTAL", W / 2, headerTop + 136);
 
-      const subtitle = examTitle?.trim() || "Room Number • Row • Exact Desk Map";
+      const subtitle =
+        examTitle?.trim() || "Room Number • Row • Exact Desk Assignment";
       ctx.fillStyle = "#cbd5e1";
       ctx.font = "600 28px system-ui, -apple-system, sans-serif";
       ctx.fillText(subtitle.slice(0, 52), W / 2, headerTop + 190);
@@ -186,13 +187,13 @@ export function QrPosterCard({ examTitle }: QrPosterCardProps) {
       // CTA text below QR
       const ctaY = qrY + qrSize + 108;
       ctx.fillStyle = "#0f172a";
-      ctx.font = "800 42px system-ui, -apple-system, sans-serif";
-      ctx.fillText("SCAN QR WITH PHONE CAMERA", W / 2, ctaY);
+      ctx.font = "800 38px system-ui, -apple-system, sans-serif";
+      ctx.fillText("SCAN QR CODE TO LOCATE YOUR ROOM & DESK", W / 2, ctaY);
 
       ctx.fillStyle = "#475569";
-      ctx.font = "600 28px system-ui, -apple-system, sans-serif";
+      ctx.font = "600 24px system-ui, -apple-system, sans-serif";
       ctx.fillText(
-        "1. Scan QR Code    •    2. Enter Enrollment No. or Name    •    3. Check Desk Map",
+        "1. Scan QR Code   •   2. Enter Enrollment Number   •   3. View Desk Assignment",
         W / 2,
         ctaY + 62
       );
@@ -206,7 +207,7 @@ export function QrPosterCard({ examTitle }: QrPosterCardProps) {
 
       ctx.fillStyle = "#64748b";
       ctx.font = "bold 22px system-ui, -apple-system, sans-serif";
-      ctx.fillText("OR OPEN THIS LINK IN YOUR BROWSER:", W / 2, urlBoxY + 42);
+      ctx.fillText("OR ACCESS DIRECTLY VIA PORTAL URL:", W / 2, urlBoxY + 42);
 
       ctx.fillStyle = "#0f172a";
       ctx.font = "bold 30px monospace";
@@ -214,8 +215,12 @@ export function QrPosterCard({ examTitle }: QrPosterCardProps) {
 
       // Footer note
       ctx.fillStyle = "#94a3b8";
-      ctx.font = "500 22px system-ui, -apple-system, sans-serif";
-      ctx.fillText("Exam Seat Finder • Mobile-First Notice Board Poster", W / 2, 1595);
+      ctx.font = "500 20px system-ui, -apple-system, sans-serif";
+      ctx.fillText(
+        "Guru Gobind Singh Indraprastha University (GGSIPU) • USICT",
+        W / 2,
+        1595
+      );
 
       const pngUrl = canvas.toDataURL("image/png");
       const link = document.createElement("a");
@@ -235,10 +240,10 @@ export function QrPosterCard({ examTitle }: QrPosterCardProps) {
         </div>
         <div>
           <h2 className="text-base font-bold text-slate-900">
-            Notice Board QR Code Poster
+            Official Notice Board QR Poster
           </h2>
           <p className="text-xs text-slate-500">
-            Print &amp; paste on notice boards so students scan directly
+            Download and display on examination notice boards for student access
           </p>
         </div>
       </div>
@@ -265,7 +270,7 @@ export function QrPosterCard({ examTitle }: QrPosterCardProps) {
               htmlFor="qr-url-input"
               className="block text-xs font-semibold text-slate-600"
             >
-              Student Lookup URL encoded in QR
+              Examination Portal URL
             </label>
             <div className="mt-1 flex items-center gap-2">
               <input

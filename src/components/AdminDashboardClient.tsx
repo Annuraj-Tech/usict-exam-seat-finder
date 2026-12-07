@@ -52,18 +52,10 @@ export interface AdminSummary {
 interface AdminDashboardClientProps {
   initialAuthenticated: boolean;
   initialPasswordConfigured: boolean;
-  initialIsDevFallback: boolean;
   initialSummary: AdminSummary | null;
   initialReleaseWindowMode: ReleaseWindowMode;
   initialSummaryError?: string | null;
 }
-
-const BACKEND_LABEL: Record<StorageBackend, string> = {
-  postgres: "Supabase / PostgreSQL",
-  redis: "Upstash Redis",
-  "local-dev-json": "Local Dev JSON (.data/)",
-  unconfigured: "Not Configured (Set Env Vars)",
-};
 
 const RELEASE_OPTIONS: Array<{
   mode: ReleaseWindowMode;
@@ -72,32 +64,30 @@ const RELEASE_OPTIONS: Array<{
 }> = [
   {
     mode: "30m",
-    label: "30 mins before exam",
-    desc: "Default • Locks seat until 30 mins before start & hides after exam ends",
+    label: "30 Minutes Prior (Standard)",
+    desc: "Releases seating details 30 minutes before exam start and conceals them upon completion.",
   },
   {
     mode: "90m",
-    label: "90 mins before exam",
-    desc: "Extended window • Unlocks 1.5 hours early & hides after exam ends",
+    label: "90 Minutes Prior (Extended)",
+    desc: "Releases seating details 90 minutes before exam start and conceals them upon completion.",
   },
   {
     mode: "always",
-    label: "Always Show (Testing Mode)",
-    desc: "Bypasses IST time lock so you can preview any uploaded PDF anytime",
+    label: "Immediate Release (All Schedules)",
+    desc: "Displays all uploaded examination seating schedules without time-window restriction.",
   },
 ];
 
 export function AdminDashboardClient({
   initialAuthenticated,
   initialPasswordConfigured,
-  initialIsDevFallback,
   initialSummary,
   initialReleaseWindowMode,
   initialSummaryError = null,
 }: AdminDashboardClientProps) {
   const [authenticated, setAuthenticated] = useState(initialAuthenticated);
   const [passwordConfigured] = useState(initialPasswordConfigured);
-  const [isDevFallback, setIsDevFallback] = useState(initialIsDevFallback);
   const [summary, setSummary] = useState<AdminSummary | null>(initialSummary);
   const [releaseWindowMode, setReleaseWindowMode] = useState<ReleaseWindowMode>(
     initialReleaseWindowMode
@@ -253,7 +243,6 @@ export function AdminDashboardClient({
         throw new Error(data.error || "Sign-in failed.");
       }
       setAuthenticated(true);
-      setIsDevFallback(Boolean(data.isDevFallback));
       setSummary(data.summary ?? null);
       if (data.releaseWindowMode) {
         setReleaseWindowMode(data.releaseWindowMode);
@@ -415,11 +404,10 @@ export function AdminDashboardClient({
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setIsDevFallback(false);
       setIsChangePwPanelOpen(false);
       setChangePwMessage({
         type: "success",
-        text: "Admin password updated! Use your new password next time you sign in.",
+        text: "Coordinator password updated successfully.",
       });
     } catch (err) {
       setChangePwMessage({
@@ -479,7 +467,7 @@ export function AdminDashboardClient({
             className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Student View
+            Student Portal
           </Link>
         }
       />
@@ -488,9 +476,11 @@ export function AdminDashboardClient({
       <header className="sticky top-0 z-20 border-b border-slate-800 bg-slate-900 text-white">
         <div className="mx-auto flex max-w-2xl items-center justify-between px-4 py-3">
           <div>
-            <h1 className="text-base font-bold">Coordinator Admin</h1>
+            <h1 className="text-base font-bold">
+              Examination Coordinator Portal
+            </h1>
             <p className="text-[11px] text-slate-400">
-              Upload PDFs &amp; Generate Notice Board QR
+              Examination Seating Schedule &amp; Notice Board Management
             </p>
           </div>
 
@@ -515,25 +505,15 @@ export function AdminDashboardClient({
               <Lock className="h-6 w-6" />
             </div>
             <h2 className="mt-4 text-center text-xl font-bold text-slate-900">
-              Admin Sign In
+              Coordinator Login
             </h2>
             <p className="mt-1 text-center text-sm text-slate-500">
-              Enter your admin password to upload seating PDFs from your phone.
+              Enter your authorized coordinator password to manage examination seating schedules.
             </p>
 
             {!passwordConfigured && (
               <div className="mt-4 rounded-2xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-                <strong>ADMIN_PASSWORD</strong> is not set in environment variables.
-                Add it in Vercel Project Settings &rarr; Environment Variables.
-              </div>
-            )}
-
-            {isDevFallback && (
-              <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                Local dev mode: default password is{" "}
-                <code className="font-mono font-bold">admin123</code> (set{" "}
-                <code className="font-mono">ADMIN_PASSWORD</code> in{" "}
-                <code className="font-mono">.env.local</code>).
+                Coordinator portal credentials are not configured. Please contact the system administrator.
               </div>
             )}
 
@@ -543,7 +523,7 @@ export function AdminDashboardClient({
                   htmlFor="admin-pw"
                   className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
                 >
-                  Admin Password
+                  Coordinator Password
                 </label>
                 <div className="relative mt-1.5">
                   <input
@@ -551,7 +531,7 @@ export function AdminDashboardClient({
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter admin password"
+                    placeholder="Enter coordinator password"
                     autoComplete="current-password"
                     required
                     className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50 py-3 pr-11 pl-4 text-base text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none"
@@ -595,15 +575,6 @@ export function AdminDashboardClient({
           </section>
         ) : (
           <>
-            {isDevFallback && (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-                Running in local dev fallback mode (password:{" "}
-                <code className="font-mono font-bold">admin123</code>). Set{" "}
-                <code className="font-mono font-bold">ADMIN_PASSWORD</code> and{" "}
-                <code className="font-mono font-bold">DATABASE_URL</code> before deploying to Vercel.
-              </div>
-            )}
-
             {statusBanner && (
               <div
                 className={`flex items-start gap-2.5 rounded-2xl border p-4 text-sm font-medium ${
@@ -719,57 +690,57 @@ export function AdminDashboardClient({
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
                   <Upload className="h-5 w-5" />
                 </div>
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    Upload Seating Plan PDF
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Tap below to pick a PDF from Downloads or WhatsApp Documents
-                  </p>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Upload Examination Seating PDF
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Select an official examination seating arrangement document (.pdf)
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              <input
-                ref={fileInputRef}
-                id="pdf-upload-input"
-                type="file"
-                accept="application/pdf"
-                onChange={handleFileChange}
-                className="sr-only"
-              />
+                <input
+                  ref={fileInputRef}
+                  id="pdf-upload-input"
+                  type="file"
+                  accept="application/pdf"
+                  onChange={handleFileChange}
+                  className="sr-only"
+                />
 
-              <label
-                htmlFor="pdf-upload-input"
-                className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-7 text-center transition ${
-                  parsing
-                    ? "border-emerald-300 bg-emerald-50/50"
-                    : "border-slate-300 bg-slate-50 hover:border-emerald-500 hover:bg-emerald-50/40"
-                }`}
-              >
-                {parsing ? (
-                  <>
-                    <Loader2 className="h-8 w-8 animate-spin text-emerald-600" />
-                    <p className="mt-2 text-sm font-bold text-slate-800">
-                      Parsing {selectedFileName}...
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      Extracting rooms, rows, branches &amp; desk positions
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-sm">
-                      <FileText className="h-6 w-6" />
-                    </div>
-                    <span className="mt-3 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white shadow-xs">
-                      Select PDF File
-                    </span>
-                    <span className="mt-2 text-xs text-slate-500">
-                      Supports multi-page seating PDFs (`.pdf`)
-                    </span>
-                  </>
-                )}
-              </label>
+                <label
+                  htmlFor="pdf-upload-input"
+                  className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-7 text-center transition ${
+                    parsing
+                      ? "border-emerald-300 bg-emerald-50/50"
+                      : "border-slate-300 bg-slate-50 hover:border-emerald-500 hover:bg-emerald-50/40"
+                  }`}
+                >
+                  {parsing ? (
+                    <>
+                      <Loader2 className="h-8 w-8 animate-spin text-emerald-600" />
+                      <p className="mt-2 text-sm font-bold text-slate-800">
+                        Processing {selectedFileName}...
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Extracting rooms, rows, programmes, and desk assignments
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-sm">
+                        <FileText className="h-6 w-6" />
+                      </div>
+                      <span className="mt-3 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white shadow-xs">
+                        Select Seating PDF
+                      </span>
+                      <span className="mt-2 text-xs text-slate-500">
+                        Supports multi-page examination seating documents (.pdf)
+                      </span>
+                    </>
+                  )}
+                </label>
 
               {parseError && (
                 <div className="mt-4 flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-800">
@@ -901,7 +872,7 @@ export function AdminDashboardClient({
                       ) : (
                         <RefreshCw className="h-4 w-4" />
                       )}
-                      Publish Live (Replace All)
+                      Publish Schedule (Replace Existing)
                     </button>
 
                     <button
@@ -915,14 +886,14 @@ export function AdminDashboardClient({
                       ) : (
                         <PlusCircle className="h-4 w-4 text-emerald-600" />
                       )}
-                      Add Shift / Exam
+                      Append Schedule / Shift
                     </button>
                   </div>
                 </div>
               )}
             </section>
 
-            {/* 2. Live Database Status Card */}
+            {/* 2. Published Examination Schedules Card */}
             <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
@@ -931,13 +902,12 @@ export function AdminDashboardClient({
                   </div>
                   <div>
                     <h2 className="text-base font-bold text-slate-900">
-                      Live Published Data
+                      Published Examination Schedules
                     </h2>
-                    <p className="text-xs text-slate-500">
-                      Storage:{" "}
-                      <span className="font-semibold text-slate-700">
-                        {summary ? BACKEND_LABEL[summary.backend] : "Checking..."}
-                      </span>
+                    <p className="text-xs font-medium text-emerald-700">
+                      {summary?.backend === "unconfigured"
+                        ? "Portal Status: Service Unavailable"
+                        : "Portal Status: Active & Connected"}
                     </p>
                   </div>
                 </div>
@@ -949,7 +919,7 @@ export function AdminDashboardClient({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Clear All Data
+                    Clear All Schedules
                   </button>
                 )}
               </div>
@@ -962,10 +932,7 @@ export function AdminDashboardClient({
 
               {summary?.backend === "unconfigured" && (
                 <div className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-                  Persistent storage is not configured. Add{" "}
-                  <code className="font-mono font-bold">DATABASE_URL</code> (Supabase) or{" "}
-                  <code className="font-mono font-bold">UPSTASH_REDIS_REST_URL</code> +{" "}
-                  <code className="font-mono font-bold">UPSTASH_REDIS_REST_TOKEN</code> in Vercel.
+                  Portal storage service is currently unavailable. Please contact the system administrator.
                 </div>
               )}
 
@@ -1270,10 +1237,10 @@ export function AdminDashboardClient({
                     </span>
                     <span>
                       <span className="block text-sm font-bold text-slate-800">
-                        Change Admin Password
+                        Change Password
                       </span>
                       <span className="block text-[11px] text-slate-500">
-                        Update login password without editing Vercel
+                        Update coordinator portal access credentials.
                       </span>
                     </span>
                   </span>
@@ -1292,7 +1259,7 @@ export function AdminDashboardClient({
                         Change Admin Password
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Update your login password directly without editing Vercel
+                        Update coordinator portal access credentials.
                       </p>
                     </div>
                   </div>

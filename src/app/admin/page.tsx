@@ -7,7 +7,7 @@ import { AdminDashboardClient, type AdminSummary } from "@/components/AdminDashb
 export const dynamic = "force-dynamic";
 
 export default async function AdminPage() {
-  const [{ passwordConfigured, isDevFallback }, authenticated] =
+  const [{ passwordConfigured }, authenticated] =
     await Promise.all([getAuthConfigStatus(), isAdminAuthenticated()]);
 
   let summary: AdminSummary | null = null;
@@ -22,7 +22,7 @@ export default async function AdminPage() {
       ]);
     } catch (err) {
       summaryError =
-        err instanceof Error ? err.message : "Failed to load database summary.";
+        err instanceof Error ? err.message : "Failed to load examination schedule summary.";
     }
   }
 
@@ -30,7 +30,6 @@ export default async function AdminPage() {
     <AdminDashboardClient
       initialAuthenticated={authenticated}
       initialPasswordConfigured={passwordConfigured}
-      initialIsDevFallback={isDevFallback}
       initialSummary={summary}
       initialReleaseWindowMode={releaseWindowMode}
       initialSummaryError={summaryError}

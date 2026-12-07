@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         error:
-          "ADMIN_PASSWORD is not configured in environment variables. Set ADMIN_PASSWORD in Vercel project settings.",
+          "Coordinator portal credentials are not configured. Please contact the system administrator.",
       },
       { status: 500 }
     );

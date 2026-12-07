@@ -402,7 +402,7 @@ export function StudentLookupClient({
 
   const noticeText =
     releaseWindowMode === "always"
-      ? "Preview Mode Active: All scheduled exam seats are currently visible for coordinator testing."
+      ? "Notice: All scheduled examination seating details are currently open for viewing."
       : releaseWindowMode === "90m"
         ? "Note: Seating details become available 90 minutes prior to the scheduled exam time."
         : "Note: Seating details become available 30 minutes prior to the scheduled exam time.";
@@ -418,7 +418,7 @@ export function StudentLookupClient({
             className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
           >
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            Admin
+            Coordinator
           </Link>
         }
       />
@@ -432,10 +432,10 @@ export function StudentLookupClient({
             </div>
             <div>
               <h1 className="text-base font-bold tracking-tight sm:text-lg">
-                Exam Seat Finder
+                Examination Seating Finder
               </h1>
               <p className="text-[11px] text-slate-400">
-                Instant Room, Row &amp; Desk Locator
+                Official Room, Row &amp; Desk Locator
               </p>
             </div>
           </div>
@@ -444,20 +444,20 @@ export function StudentLookupClient({
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-400/25">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               {shiftCount > 1
-                ? `${shiftCount} shifts/exams • ${totalStored} seats live`
-                : `${totalStored} seats live`}
+                ? `${shiftCount} Active Schedules • ${totalStored} Seats`
+                : `${totalStored} Seats Published`}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-400/25">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-              No plan published
+              No Schedule Published
             </span>
           )}
         </div>
 
         {totalStored > 0 && examTitles.length > 0 && (
           <p className="mt-3 text-xs font-medium text-slate-300">
-            {shiftCount > 1 ? "Active Exams: " : "Active Exam: "}
+            {shiftCount > 1 ? "Active Examinations: " : "Active Examination: "}
             <span className="font-bold text-white">
               {examTitles.join(" • ")}
             </span>
@@ -474,7 +474,7 @@ export function StudentLookupClient({
               htmlFor="seat-search-input"
               className="block text-sm font-semibold text-slate-700"
             >
-              Find Your Exam Seat
+              Search Examination Seating
             </label>
 
             <div className="relative">
@@ -485,7 +485,7 @@ export function StudentLookupClient({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Enter Your Enrollment Number (or Name)"
+                placeholder="Enter Enrollment Number (or Full Name)"
                 autoComplete="off"
                 autoCorrect="off"
                 spellCheck={false}
@@ -591,12 +591,12 @@ export function StudentLookupClient({
                 <AlertCircle className="h-6 w-6" />
               </div>
               <h2 className="mt-3 text-lg font-bold text-slate-900">
-                No Seat Found for &ldquo;{query.trim()}&rdquo;
+                No Seating Record Found for &ldquo;{query.trim()}&rdquo;
               </h2>
               <p className="mt-1.5 text-sm text-slate-600">
                 {totalStored === 0
-                  ? "No exam seating PDF has been uploaded yet. Please check with your exam coordinator."
-                  : "Double-check your enrollment number digits or try searching by your first/last name if your enrollment number is not listed."}
+                  ? "No examination seating schedule has been published yet. Please refer to the official notice board."
+                  : "Please verify your Enrollment Number or search by your full name if your enrollment number is not listed."}
               </p>
 
               {suggestions.length > 0 && (
@@ -629,7 +629,7 @@ export function StudentLookupClient({
           <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
             <span className="inline-flex items-center gap-1.5">
               <WifiOff className="h-3.5 w-3.5 text-emerald-700" />
-              Loaded saved seat card from phone cache (works offline)
+              Displaying previously saved seating record (offline view)
             </span>
             <button
               type="button"
@@ -687,7 +687,7 @@ export function StudentLookupClient({
                         </div>
                         <div>
                           <p className="text-[11px] font-semibold uppercase tracking-widest text-amber-300">
-                            Seat Details Locked
+                            Seating Details Locked
                           </p>
                           <h2 className="text-lg font-extrabold tracking-tight">
                             {item.examTitle}
@@ -697,7 +697,7 @@ export function StudentLookupClient({
 
                       <div className="rounded-xl bg-white/10 px-3 py-1.5 text-right ring-1 ring-white/15">
                         <p className="text-[10px] uppercase tracking-wider text-slate-300">
-                          {item.isName ? "Student Name" : "Enrollment No."}
+                          {item.isName ? "Student Name" : "Enrollment Number"}
                         </p>
                         <p className="font-mono text-sm font-bold text-white">
                           {item.displayValue}
@@ -709,14 +709,14 @@ export function StudentLookupClient({
                   <div className="space-y-3 p-5">
                     <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
                       <p className="text-sm font-bold text-amber-950">
-                        Exam Scheduled:{" "}
+                        Examination Scheduled:{" "}
                         {[item.courseSummary, item.date, item.time]
                           .filter(Boolean)
                           .join(" • ")}
                       </p>
                       <p className="mt-1.5 text-xs font-medium text-amber-800">
-                        Seat &amp; Room details will automatically unlock{" "}
-                        {item.unlockBeforeMinutes} minutes before your exam starts.
+                        Room and desk assignment will unlock automatically{" "}
+                        {item.unlockBeforeMinutes} minutes prior to the scheduled start time.
                       </p>
                     </div>
 
@@ -780,7 +780,7 @@ export function StudentLookupClient({
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <p className="text-[11px] font-semibold uppercase tracking-widest text-emerald-400">
-                        Assigned Exam Room
+                        Assigned Examination Room
                       </p>
                       <h2 className="mt-0.5 text-2xl font-extrabold tracking-tight sm:text-3xl">
                         {seat.roomNumber}
@@ -794,7 +794,7 @@ export function StudentLookupClient({
                     </div>
                     <div className="rounded-xl bg-white/10 px-3 py-1.5 text-right ring-1 ring-white/15">
                       <p className="text-[10px] uppercase tracking-wider text-slate-300">
-                        {seat.isName ? "Student Name" : "Enrollment No."}
+                        {seat.isName ? "Student Name" : "Enrollment Number"}
                       </p>
                       <p className="font-mono text-sm font-bold text-white">
                         {seat.displayValue}
@@ -812,7 +812,7 @@ export function StudentLookupClient({
                     <MapPin className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
                     <div>
                       <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-                        Exact Desk Location
+                        Exact Desk Assignment
                       </p>
                       <p className="mt-0.5 text-base font-extrabold text-emerald-950">
                         {seat.rowLabel} &bull; {seat.columnPosition} &bull; Desk #
@@ -867,7 +867,7 @@ export function StudentLookupClient({
                       <GraduationCap className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
                       <div>
                         <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          Branch / Column
+                          Programme / Branch
                         </p>
                         <p className="text-sm font-semibold text-slate-800">
                           {seat.branch}

@@ -17,7 +17,7 @@ export function ClassroomMiniMap({ room, seat }: ClassroomMiniMapProps) {
     <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 sm:p-4">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-          Classroom Seat Map
+          Examination Hall Layout
         </span>
         <div className="flex items-center gap-3 text-[11px] text-slate-500">
           <span className="inline-flex items-center gap-1">
@@ -33,7 +33,7 @@ export function ClassroomMiniMap({ room, seat }: ClassroomMiniMapProps) {
 
       {/* Blackboard / Front of room */}
       <div className="mb-3 rounded-lg bg-slate-900 px-3 py-1.5 text-center text-[11px] font-semibold uppercase tracking-widest text-slate-100 shadow-xs">
-        Front of Room • Invigilator / Board
+        Front of Hall • Invigilator / Board
       </div>
 
       {/* Scrollable grid container on narrow phones */}
@@ -155,7 +155,7 @@ export function ClassroomMiniMap({ room, seat }: ClassroomMiniMapProps) {
       </div>
 
       <p className="mt-2 text-center text-[11px] text-slate-500">
-        Desk #1 is closest to the front • Desk #{room.maxDesks} is at the back
+        Desk #1 is closest to the front of the hall &bull; Desk #{room.maxDesks} is at the rear
       </p>
     </div>
   );
