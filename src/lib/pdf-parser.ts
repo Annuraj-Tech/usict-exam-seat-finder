@@ -392,6 +392,9 @@ export async function parseSeatingPdf(
   } = {}
 ): Promise<ParsedSeatingData> {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const pdfjsWorker = await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+  (globalThis as typeof globalThis & { pdfjsWorker?: unknown }).pdfjsWorker =
+    pdfjsWorker;
   const data = pdfBuffer instanceof Uint8Array ? pdfBuffer : new Uint8Array(pdfBuffer);
 
   const loadingTask = pdfjs.getDocument({
