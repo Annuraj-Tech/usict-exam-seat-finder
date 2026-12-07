@@ -1,24 +1,24 @@
-import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   createAdminSessionCookieValue,
   getAdminCookieOptions,
-  getAdminPasswordConfig,
+  getAuthConfigStatus,
   getClearAdminCookieOptions,
   isAdminAuthenticated,
+  verifyAdminPassword,
 } from "@/lib/auth";
 import { getDatabaseSummary, getReleaseWindowMode } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const { password, isDevFallback } = getAdminPasswordConfig();
+  const { passwordConfigured, isDevFallback } = await getAuthConfigStatus();
   const authenticated = await isAdminAuthenticated();
 
   if (!authenticated) {
     return NextResponse.json({
       authenticated: false,
-      passwordConfigured: password !== null,
+      passwordConfigured,
       isDevFallback,
     });
   }
@@ -46,8 +46,18 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const { password, isDevFallback } = getAdminPasswordConfig();
-  if (!password) {
+  let body: { password?: string } = {};
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
+
+  const submitted = (body.password ?? "").trim();
+  const { valid, passwordConfigured, isDevFallback } =
+    await verifyAdminPassword(submitted);
+
+  if (!passwordConfigured) {
     return NextResponse.json(
       {
         error:
@@ -57,18 +67,6 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: { password?: string } = {};
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
-  }
-
-  const submitted = (body.password ?? "").trim();
-  const a = Buffer.from(submitted);
-  const b = Buffer.from(password);
-  const valid = a.length === b.length && crypto.timingSafeEqual(a, b);
-
   if (!valid) {
     return NextResponse.json(
       { error: "Incorrect admin password." },
@@ -76,7 +74,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const cookieVal = createAdminSessionCookieValue();
+  const cookieVal = await createAdminSessionCookieValue();
   if (!cookieVal) {
     return NextResponse.json(
       { error: "Unable to initialize admin session." },

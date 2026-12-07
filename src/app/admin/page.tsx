@@ -1,5 +1,5 @@
 import React from "react";
-import { getAdminPasswordConfig, isAdminAuthenticated } from "@/lib/auth";
+import { getAuthConfigStatus, isAdminAuthenticated } from "@/lib/auth";
 import { getDatabaseSummary, getReleaseWindowMode } from "@/lib/storage";
 import type { ReleaseWindowMode } from "@/lib/types";
 import { AdminDashboardClient, type AdminSummary } from "@/components/AdminDashboardClient";
@@ -7,8 +7,8 @@ import { AdminDashboardClient, type AdminSummary } from "@/components/AdminDashb
 export const dynamic = "force-dynamic";
 
 export default async function AdminPage() {
-  const { password, isDevFallback } = getAdminPasswordConfig();
-  const authenticated = await isAdminAuthenticated();
+  const [{ passwordConfigured, isDevFallback }, authenticated] =
+    await Promise.all([getAuthConfigStatus(), isAdminAuthenticated()]);
 
   let summary: AdminSummary | null = null;
   let releaseWindowMode: ReleaseWindowMode = "30m";
@@ -29,7 +29,7 @@ export default async function AdminPage() {
   return (
     <AdminDashboardClient
       initialAuthenticated={authenticated}
-      initialPasswordConfigured={password !== null}
+      initialPasswordConfigured={passwordConfigured}
       initialIsDevFallback={isDevFallback}
       initialSummary={summary}
       initialReleaseWindowMode={releaseWindowMode}

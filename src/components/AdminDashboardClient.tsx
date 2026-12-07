@@ -19,6 +19,7 @@ import {
   LogOut,
   PlusCircle,
   RefreshCw,
+  ShieldAlert,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -122,6 +123,17 @@ export function AdminDashboardClient({
   const [confirmDeleteShiftId, setConfirmDeleteShiftId] = useState<string | null>(null);
   const [deletingShiftId, setDeletingShiftId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  // Change Password state
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showChangePw, setShowChangePw] = useState(false);
+  const [changingPw, setChangingPw] = useState(false);
+  const [changePwMessage, setChangePwMessage] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
@@ -350,6 +362,60 @@ export function AdminDashboardClient({
       });
     } finally {
       setDeletingShiftId(null);
+    }
+  }
+
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setChangePwMessage(null);
+
+    if (newPassword.trim().length < 6) {
+      setChangePwMessage({
+        type: "error",
+        text: "New password must be at least 6 characters long.",
+      });
+      return;
+    }
+
+    if (newPassword.trim() !== confirmPassword.trim()) {
+      setChangePwMessage({
+        type: "error",
+        text: "New password and confirmation do not match.",
+      });
+      return;
+    }
+
+    setChangingPw(true);
+    try {
+      const res = await fetch("/api/admin/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          currentPassword: currentPassword.trim(),
+          newPassword: newPassword.trim(),
+          confirmPassword: confirmPassword.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not update password.");
+      }
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setIsDevFallback(false);
+      setChangePwMessage({
+        type: "success",
+        text: "Admin password updated! Use your new password next time you sign in.",
+      });
+    } catch (err) {
+      setChangePwMessage({
+        type: "error",
+        text:
+          err instanceof Error ? err.message : "Failed to update password.",
+      });
+    } finally {
+      setChangingPw(false);
     }
   }
 
@@ -1168,6 +1234,136 @@ export function AdminDashboardClient({
 
             {/* 3. Built-in QR Code Poster Generator */}
             <QrPosterCard examTitle={summary?.datasets[0]?.examTitle} />
+
+            {/* 4. Change Admin Password Card */}
+            <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                    <ShieldAlert className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Change Admin Password
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Update your login password directly without editing Vercel
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowChangePw((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                >
+                  {showChangePw ? (
+                    <>
+                      <EyeOff className="h-3.5 w-3.5" />
+                      Hide
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-3.5 w-3.5" />
+                      Show
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <form onSubmit={handleChangePassword} className="mt-4 space-y-3">
+                <div>
+                  <label
+                    htmlFor="current-pw"
+                    className="block text-xs font-semibold text-slate-600"
+                  >
+                    Current Password
+                  </label>
+                  <input
+                    id="current-pw"
+                    type={showChangePw ? "text" : "password"}
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    autoComplete="current-password"
+                    required
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="new-pw"
+                      className="block text-xs font-semibold text-slate-600"
+                    >
+                      New Password
+                    </label>
+                    <input
+                      id="new-pw"
+                      type={showChangePw ? "text" : "password"}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Min 6 characters"
+                      autoComplete="new-password"
+                      minLength={6}
+                      required
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="confirm-pw"
+                      className="block text-xs font-semibold text-slate-600"
+                    >
+                      Confirm New Password
+                    </label>
+                    <input
+                      id="confirm-pw"
+                      type={showChangePw ? "text" : "password"}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      autoComplete="new-password"
+                      minLength={6}
+                      required
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {changePwMessage && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                      changePwMessage.type === "success"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                        : "border-red-200 bg-red-50 text-red-800"
+                    }`}
+                  >
+                    {changePwMessage.text}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={changingPw}
+                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition active:scale-[0.99] hover:bg-slate-800 disabled:bg-slate-300"
+                >
+                  {changingPw ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Updating Password...
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4 text-emerald-400" />
+                      Update Password
+                    </>
+                  )}
+                </button>
+              </form>
+            </section>
           </>
         )}
       </main>

@@ -14,9 +14,11 @@ import { evaluateSeatsAgainstWindow, getIstDateKey } from "./exam-window";
 
 const REDIS_KEY = "exam_seat_finder:state:v1";
 const REDIS_SETTINGS_KEY = "exam_seat_finder:settings:v1";
+const REDIS_ADMIN_SETTINGS_KEY = "exam_seat_finder:admin_settings:v1";
 const REDIS_ANALYTICS_KEY = "exam_seat_finder:analytics:v1";
 const LOCAL_DB_PATH = path.join(process.cwd(), ".data", "seating-db.json");
 const LOCAL_SETTINGS_PATH = path.join(process.cwd(), ".data", "seating-settings.json");
+const LOCAL_ADMIN_SETTINGS_PATH = path.join(process.cwd(), ".data", "admin-settings.json");
 const LOCAL_ANALYTICS_PATH = path.join(process.cwd(), ".data", "seating-analytics.json");
 
 export type StorageBackend = "postgres" | "redis" | "local-dev-json" | "unconfigured";
@@ -99,6 +101,12 @@ async function ensurePgSchema(): Promise<Pool> {
     );
 
     CREATE TABLE IF NOT EXISTS seating_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -1023,4 +1031,71 @@ export async function checkDatabaseHealth(): Promise<{
   }
 
   return { ok: true, backend };
+}
+
+export async function getAdminPasswordHash(): Promise<string | null> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") return null;
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const res = await pool.query(
+      `SELECT value FROM admin_settings WHERE key = 'admin_password_hash'`
+    );
+    const val = res.rows[0]?.value;
+    return typeof val === "string" && val.length > 0 ? val : null;
+  }
+
+  if (backend === "redis") {
+    const val = await getRedisClient().hget<string>(
+      REDIS_ADMIN_SETTINGS_KEY,
+      "admin_password_hash"
+    );
+    return typeof val === "string" && val.length > 0 ? val : null;
+  }
+
+  if (!fs.existsSync(LOCAL_ADMIN_SETTINGS_PATH)) return null;
+  try {
+    const parsed = JSON.parse(
+      fs.readFileSync(LOCAL_ADMIN_SETTINGS_PATH, "utf-8")
+    ) as { admin_password_hash?: string };
+    return typeof parsed.admin_password_hash === "string" &&
+      parsed.admin_password_hash.length > 0
+      ? parsed.admin_password_hash
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setAdminPasswordHash(hash: string): Promise<void> {
+  const backend = assertConfiguredBackend();
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    await pool.query(
+      `INSERT INTO admin_settings (key, value, updated_at)
+       VALUES ('admin_password_hash', $1, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [hash]
+    );
+    return;
+  }
+
+  if (backend === "redis") {
+    await getRedisClient().hset(REDIS_ADMIN_SETTINGS_KEY, {
+      admin_password_hash: hash,
+    });
+    return;
+  }
+
+  const dir = path.dirname(LOCAL_ADMIN_SETTINGS_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(
+    LOCAL_ADMIN_SETTINGS_PATH,
+    JSON.stringify({ admin_password_hash: hash }),
+    "utf-8"
+  );
 }
