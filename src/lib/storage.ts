@@ -31,8 +31,11 @@ export const DEFAULT_PORTAL_DISABLED_MESSAGE =
 
 export type StorageBackend = "postgres" | "redis" | "local-dev-json" | "unconfigured";
 
-let pgPool: Pool | null = null;
-let pgSchemaReady = false;
+const globalForPg = globalThis as typeof globalThis & {
+  __examSeatPgPool?: Pool;
+  __examSeatPgSchemaReady?: boolean;
+  __examSeatPgSchemaPromise?: Promise<void> | null;
+};
 
 function isProductionEnv(): boolean {
   return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
@@ -61,24 +64,31 @@ function assertConfiguredBackend(): Exclude<StorageBackend, "unconfigured"> {
 }
 
 function getPgPool(): Pool {
-  if (!pgPool) {
+  if (!globalForPg.__examSeatPgPool) {
     const connStr = process.env.DATABASE_URL!.trim();
     const isLocal =
       connStr.includes("localhost") || connStr.includes("127.0.0.1");
-    pgPool = new Pool({
+    const pool = new Pool({
       connectionString: connStr,
       ssl: isLocal ? undefined : { rejectUnauthorized: false },
-      max: 5,
+      max: 10,
+      idleTimeoutMillis: 10000,
     });
+    pool.on("error", (err) => {
+      console.error("PostgreSQL pool idle client error:", err);
+    });
+    globalForPg.__examSeatPgPool = pool;
   }
-  return pgPool;
+  return globalForPg.__examSeatPgPool;
 }
 
 async function ensurePgSchema(): Promise<Pool> {
   const pool = getPgPool();
-  if (pgSchemaReady) return pool;
+  if (globalForPg.__examSeatPgSchemaReady) return pool;
 
-  await pool.query(`
+  if (!globalForPg.__examSeatPgSchemaPromise) {
+    globalForPg.__examSeatPgSchemaPromise = pool
+      .query(`
     CREATE TABLE IF NOT EXISTS seating_datasets (
       exam_id TEXT PRIMARY KEY,
       exam_title TEXT NOT NULL,
@@ -144,9 +154,17 @@ async function ensurePgSchema(): Promise<Pool> {
 
     CREATE INDEX IF NOT EXISTS idx_seating_seats_exam_id
       ON seating_seats (exam_id);
-  `);
+  `)
+      .then(() => {
+        globalForPg.__examSeatPgSchemaReady = true;
+      })
+      .catch((err) => {
+        globalForPg.__examSeatPgSchemaPromise = null;
+        throw err;
+      });
+  }
 
-  pgSchemaReady = true;
+  await globalForPg.__examSeatPgSchemaPromise;
   return pool;
 }
 
@@ -982,9 +1000,41 @@ export async function setPortalAvailability(
   return { disabled, message };
 }
 
+export function buildLookupAnalyticsDetails(
+  enrollmentNumber: string,
+  results: StudentExamResult[]
+): {
+  enrollmentNumber: string;
+  roomNumber: string;
+  courseSummary: string;
+  status: LookupStatus;
+} {
+  const firstResult = results[0];
+  const status: LookupStatus = !firstResult
+    ? "Not Found"
+    : firstResult.status === "unlocked"
+      ? "Unlocked"
+      : "Pre-Exam Locked";
+  const roomNumber =
+    firstResult?.status === "unlocked" ? firstResult.seat.roomNumber : "";
+  const courseSummary =
+    firstResult?.status === "unlocked"
+      ? firstResult.seat.courseSummary
+      : firstResult?.status === "locked"
+        ? firstResult.courseSummary
+        : "";
+  return {
+    enrollmentNumber,
+    roomNumber,
+    courseSummary,
+    status,
+  };
+}
+
 export async function findSeats(
   query: string,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  options?: { skipAnalytics?: boolean }
 ): Promise<{
   results: StudentExamResult[];
   expiredCount: number;
@@ -1013,15 +1063,26 @@ export async function findSeats(
     };
   }
 
-  const releaseWindowMode = await getReleaseWindowMode();
   const compactQuery = query.replace(/\s+/g, "").trim();
   const isValidEnrollment = /^\d+$/.test(compactQuery);
 
   if (backend === "postgres") {
     const pool = await ensurePgSchema();
-    const dsRes = await pool.query(
-      `SELECT exam_title, total_students FROM seating_datasets ORDER BY uploaded_at DESC`
-    );
+    const shouldLookupExact = Boolean(compactQuery && isValidEnrollment);
+
+    const [releaseWindowMode, dsRes, exactRes] = await Promise.all([
+      getReleaseWindowMode(),
+      pool.query(
+        `SELECT exam_title, total_students FROM seating_datasets ORDER BY uploaded_at DESC`
+      ),
+      shouldLookupExact
+        ? pool.query(
+            `SELECT payload FROM seating_seats WHERE is_name = FALSE AND search_key = $1 LIMIT 50`,
+            [compactQuery]
+          )
+        : Promise.resolve({ rows: [] }),
+    ]);
+
     const totalStoredStudents = dsRes.rows.reduce(
       (sum, r) => sum + Number(r.total_students),
       0
@@ -1029,7 +1090,7 @@ export async function findSeats(
     const activeShiftCount = dsRes.rows.length;
     const examTitles = Array.from(new Set(dsRes.rows.map((r) => String(r.exam_title))));
 
-    if (!compactQuery || !isValidEnrollment) {
+    if (!shouldLookupExact) {
       return {
         results: [],
         expiredCount: 0,
@@ -1044,11 +1105,6 @@ export async function findSeats(
       };
     }
 
-    // 1. Exact enrollment number match (fetch up to 50 shifts so chronological sort sees all)
-    const exactRes = await pool.query(
-      `SELECT payload FROM seating_seats WHERE is_name = FALSE AND search_key = $1 LIMIT 50`,
-      [compactQuery]
-    );
     const exact = exactRes.rows.length > 0;
     let seatRows = exactRes.rows;
 
@@ -1114,31 +1170,14 @@ export async function findSeats(
       nowMs
     );
 
-    if (isValidEnrollment && compactQuery.length >= 4) {
-      const firstResult = evaluated.results[0];
-      const status: LookupStatus = !firstResult
-        ? "Not Found"
-        : firstResult.status === "unlocked"
-          ? "Unlocked"
-          : "Pre-Exam Locked";
-      const roomNumber =
-        firstResult?.status === "unlocked" ? firstResult.seat.roomNumber : "";
-      const courseSummary =
-        firstResult?.status === "unlocked"
-          ? firstResult.seat.courseSummary
-          : firstResult?.status === "locked"
-            ? firstResult.courseSummary
-            : "";
+    if (!options?.skipAnalytics && isValidEnrollment && compactQuery.length >= 4) {
       try {
-        await recordSeatLookup(
-          {
-            enrollmentNumber: compactQuery,
-            roomNumber,
-            courseSummary,
-            status,
-          },
+        void recordSeatLookup(
+          buildLookupAnalyticsDetails(compactQuery, evaluated.results),
           nowMs
-        );
+        ).catch(() => {
+          // Non-blocking analytics
+        });
       } catch {
         // Non-blocking analytics
       }
@@ -1158,10 +1197,14 @@ export async function findSeats(
     };
   }
 
-  const state =
+  const [releaseWindowMode, state] = await Promise.all([
+    getReleaseWindowMode(),
     backend === "redis"
-      ? ((await getRedisClient().get<SeatingDatabaseState>(REDIS_KEY)) ?? emptyState())
-      : readLocalState();
+      ? getRedisClient()
+          .get<SeatingDatabaseState>(REDIS_KEY)
+          .then((res) => res ?? emptyState())
+      : Promise.resolve(readLocalState()),
+  ]);
 
   const examTitles = Array.from(new Set(state.datasets.map((d) => d.examTitle)));
   const result = matchSeatsInMemory(compactQuery, state.seats, state.rooms);
@@ -1171,31 +1214,14 @@ export async function findSeats(
     nowMs
   );
 
-  if (isValidEnrollment && compactQuery.length >= 4) {
-    const firstResult = evaluated.results[0];
-    const status: LookupStatus = !firstResult
-      ? "Not Found"
-      : firstResult.status === "unlocked"
-        ? "Unlocked"
-        : "Pre-Exam Locked";
-    const roomNumber =
-      firstResult?.status === "unlocked" ? firstResult.seat.roomNumber : "";
-    const courseSummary =
-      firstResult?.status === "unlocked"
-        ? firstResult.seat.courseSummary
-        : firstResult?.status === "locked"
-          ? firstResult.courseSummary
-          : "";
+  if (!options?.skipAnalytics && isValidEnrollment && compactQuery.length >= 4) {
     try {
-      await recordSeatLookup(
-        {
-          enrollmentNumber: compactQuery,
-          roomNumber,
-          courseSummary,
-          status,
-        },
+      void recordSeatLookup(
+        buildLookupAnalyticsDetails(compactQuery, evaluated.results),
         nowMs
-      );
+      ).catch(() => {
+        // Non-blocking analytics
+      });
     } catch {
       // Non-blocking analytics
     }
