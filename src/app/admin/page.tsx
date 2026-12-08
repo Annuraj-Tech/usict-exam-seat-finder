@@ -1,7 +1,12 @@
 import React from "react";
 import { getAuthConfigStatus, isAdminAuthenticated } from "@/lib/auth";
-import { getDatabaseSummary, getReleaseWindowMode } from "@/lib/storage";
-import type { ReleaseWindowMode } from "@/lib/types";
+import {
+  DEFAULT_PORTAL_DISABLED_MESSAGE,
+  getDatabaseSummary,
+  getPortalAvailability,
+  getReleaseWindowMode,
+} from "@/lib/storage";
+import type { PortalAvailability, ReleaseWindowMode } from "@/lib/types";
 import { AdminDashboardClient, type AdminSummary } from "@/components/AdminDashboardClient";
 
 export const dynamic = "force-dynamic";
@@ -12,17 +17,24 @@ export default async function AdminPage() {
 
   let summary: AdminSummary | null = null;
   let releaseWindowMode: ReleaseWindowMode = "30m";
+  let portalAvailability: PortalAvailability = {
+    disabled: false,
+    message: DEFAULT_PORTAL_DISABLED_MESSAGE,
+  };
   let summaryError: string | null = null;
 
   if (authenticated) {
     try {
-      [summary, releaseWindowMode] = await Promise.all([
+      [summary, releaseWindowMode, portalAvailability] = await Promise.all([
         getDatabaseSummary(),
         getReleaseWindowMode(),
+        getPortalAvailability(),
       ]);
     } catch (err) {
       summaryError =
-        err instanceof Error ? err.message : "Failed to load examination schedule summary.";
+        err instanceof Error
+          ? err.message
+          : "Failed to load examination schedule summary.";
     }
   }
 
@@ -32,6 +44,7 @@ export default async function AdminPage() {
       initialPasswordConfigured={passwordConfigured}
       initialSummary={summary}
       initialReleaseWindowMode={releaseWindowMode}
+      initialPortalAvailability={portalAvailability}
       initialSummaryError={summaryError}
     />
   );

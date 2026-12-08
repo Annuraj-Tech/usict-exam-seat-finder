@@ -146,20 +146,25 @@ export function QrPosterCard({ examTitle }: QrPosterCardProps) {
       ctx.font = "bold 26px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(
-        "OFFICIAL EXAMINATION NOTICE BOARD • USICT",
+        "EXAMINATION NOTICE BOARD • USICT",
         W / 2,
         headerTop + 62
       );
 
       ctx.fillStyle = "#ffffff";
-      ctx.font = "800 54px system-ui, -apple-system, sans-serif";
-      ctx.fillText("EXAMINATION SEATING PORTAL", W / 2, headerTop + 136);
+      ctx.font = "800 44px system-ui, -apple-system, sans-serif";
+      ctx.fillText(
+        "EXAMINATION SEATING ALLOCATION SYSTEM",
+        W / 2,
+        headerTop + 132,
+        W - 96
+      );
 
       const subtitle =
-        examTitle?.trim() || "Room Number • Row • Exact Desk Assignment";
+        examTitle?.trim() || "Room, Row & Desk Assignment Locator";
       ctx.fillStyle = "#cbd5e1";
       ctx.font = "600 28px system-ui, -apple-system, sans-serif";
-      ctx.fillText(subtitle.slice(0, 52), W / 2, headerTop + 190);
+      ctx.fillText(subtitle.slice(0, 52), W / 2, headerTop + 190, W - 96);
 
       // QR Code frame
       const qrSize = 620;
@@ -240,7 +245,7 @@ export function QrPosterCard({ examTitle }: QrPosterCardProps) {
         </div>
         <div>
           <h2 className="text-base font-bold text-slate-900">
-            Official Notice Board QR Poster
+            Examination Notice Board QR Poster
           </h2>
           <p className="text-xs text-slate-500">
             Download and display on examination notice boards for student access

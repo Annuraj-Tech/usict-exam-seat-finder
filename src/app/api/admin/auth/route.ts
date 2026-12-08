@@ -7,7 +7,11 @@ import {
   isAdminAuthenticated,
   verifyAdminPassword,
 } from "@/lib/auth";
-import { getDatabaseSummary, getReleaseWindowMode } from "@/lib/storage";
+import {
+  getDatabaseSummary,
+  getPortalAvailability,
+  getReleaseWindowMode,
+} from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
@@ -24,9 +28,10 @@ export async function GET() {
   }
 
   try {
-    const [summary, releaseWindowMode] = await Promise.all([
+    const [summary, releaseWindowMode, portalAvailability] = await Promise.all([
       getDatabaseSummary(),
       getReleaseWindowMode(),
+      getPortalAvailability(),
     ]);
     return NextResponse.json({
       authenticated: true,
@@ -34,6 +39,7 @@ export async function GET() {
       isDevFallback,
       summary,
       releaseWindowMode,
+      portalAvailability,
     });
   } catch (err) {
     return NextResponse.json({
@@ -82,15 +88,17 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const [summary, releaseWindowMode] = await Promise.all([
+  const [summary, releaseWindowMode, portalAvailability] = await Promise.all([
     getDatabaseSummary(),
     getReleaseWindowMode(),
+    getPortalAvailability(),
   ]);
   const res = NextResponse.json({
     authenticated: true,
     isDevFallback,
     summary,
     releaseWindowMode,
+    portalAvailability,
   });
   res.cookies.set(getAdminCookieOptions(cookieVal));
   return res;

@@ -1,10 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
-import { findSeats } from "@/lib/storage";
+import { findSeats, getPortalAvailability } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
+    const availability = await getPortalAvailability();
+    if (availability.disabled) {
+      return NextResponse.json(
+        {
+          portalDisabled: true,
+          message: availability.message,
+          error: availability.message,
+        },
+        { status: 503 }
+      );
+    }
+
     const rawQuery = req.nextUrl.searchParams.get("q") ?? "";
     const compact = rawQuery.replace(/\s+/g, "").trim();
 

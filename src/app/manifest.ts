@@ -2,10 +2,10 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "USICT Exam Seat Finder",
+    name: "USICT Examination Seating Allocation System",
     short_name: "USICT Seats",
     description:
-      "Official GGSIPU / USICT exam hall, row, and desk locator.",
+      "GGSIPU / USICT examination hall, row, and desk assignment locator.",
     start_url: "/",
     display: "standalone",
     background_color: "#f8fafc",

@@ -98,6 +98,35 @@ export interface LockedExamMatch {
 
 export type StudentExamResult = UnlockedExamMatch | LockedExamMatch;
 
+export type LookupStatus = "Unlocked" | "Pre-Exam Locked" | "Not Found";
+
+export interface LookupLogEntry {
+  id: string;
+  dateKey: string;
+  timestampMs: number;
+  istTimeLabel: string;
+  enrollmentNumber: string;
+  roomNumber: string;
+  courseSummary: string;
+  status: LookupStatus;
+}
+
+export interface LookupAnalyticsReport {
+  dailyBreakdown: Array<{
+    dateKey: string;
+    label: string;
+    count: number;
+  }>;
+  topRoomsToday: Array<{ name: string; count: number }>;
+  topCoursesToday: Array<{ name: string; count: number }>;
+  recentLogs: LookupLogEntry[];
+}
+
+export interface PortalAvailability {
+  disabled: boolean;
+  message: string;
+}
+
 export interface SeatingDatabaseState {
   updatedAt: string;
   datasets: Array<{

@@ -3,23 +3,31 @@ import path from "node:path";
 import { Redis } from "@upstash/redis";
 import { Pool } from "pg";
 import type {
+  LookupAnalyticsReport,
+  LookupLogEntry,
+  LookupStatus,
   ParsedSeatingData,
+  PortalAvailability,
   ReleaseWindowMode,
   RoomLayout,
   SeatEntry,
   SeatingDatabaseState,
   StudentExamResult,
 } from "./types";
-import { evaluateSeatsAgainstWindow, getIstDateKey } from "./exam-window";
+import { evaluateSeatsAgainstWindow, formatIstClock, getIstDateKey } from "./exam-window";
 
 const REDIS_KEY = "exam_seat_finder:state:v1";
 const REDIS_SETTINGS_KEY = "exam_seat_finder:settings:v1";
 const REDIS_ADMIN_SETTINGS_KEY = "exam_seat_finder:admin_settings:v1";
 const REDIS_ANALYTICS_KEY = "exam_seat_finder:analytics:v1";
+const REDIS_LOGS_KEY = "exam_seat_finder:lookup_logs:v1";
 const LOCAL_DB_PATH = path.join(process.cwd(), ".data", "seating-db.json");
 const LOCAL_SETTINGS_PATH = path.join(process.cwd(), ".data", "seating-settings.json");
 const LOCAL_ADMIN_SETTINGS_PATH = path.join(process.cwd(), ".data", "admin-settings.json");
 const LOCAL_ANALYTICS_PATH = path.join(process.cwd(), ".data", "seating-analytics.json");
+
+export const DEFAULT_PORTAL_DISABLED_MESSAGE =
+  "The Examination Seating Allocation System is currently offline for schedule updates. Please check back shortly.";
 
 export type StorageBackend = "postgres" | "redis" | "local-dev-json" | "unconfigured";
 
@@ -117,6 +125,19 @@ async function ensurePgSchema(): Promise<Pool> {
       lookup_count BIGINT NOT NULL DEFAULT 0,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS seating_lookup_logs (
+      id TEXT PRIMARY KEY,
+      date_key TEXT NOT NULL,
+      timestamp_ms BIGINT NOT NULL,
+      enrollment_number TEXT NOT NULL,
+      room_number TEXT NOT NULL DEFAULT '',
+      course_summary TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_seating_lookup_logs_date_ts
+      ON seating_lookup_logs (date_key, timestamp_ms DESC);
 
     CREATE INDEX IF NOT EXISTS idx_seating_seats_search_key
       ON seating_seats (search_key);
@@ -373,26 +394,63 @@ export async function getLookupsTodayCount(
   }
 }
 
-export async function recordSeatLookup(nowMs = Date.now()): Promise<void> {
+export async function recordSeatLookup(
+  details: {
+    enrollmentNumber: string;
+    roomNumber: string;
+    courseSummary: string;
+    status: LookupStatus;
+  },
+  nowMs = Date.now()
+): Promise<void> {
   const backend = getStorageBackendName();
   if (backend === "unconfigured") return;
 
   const dateKey = getIstDateKey(nowMs);
+  const logEntry: LookupLogEntry = {
+    id: `log_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+    dateKey,
+    timestampMs: nowMs,
+    istTimeLabel: formatIstClock(nowMs),
+    enrollmentNumber: details.enrollmentNumber,
+    roomNumber: details.roomNumber,
+    courseSummary: details.courseSummary,
+    status: details.status,
+  };
 
   if (backend === "postgres") {
     const pool = await ensurePgSchema();
-    await pool.query(
-      `INSERT INTO seating_analytics (date_key, lookup_count, updated_at)
-       VALUES ($1, 1, NOW())
-       ON CONFLICT (date_key)
-       DO UPDATE SET lookup_count = seating_analytics.lookup_count + 1, updated_at = NOW()`,
-      [dateKey]
-    );
+    await Promise.all([
+      pool.query(
+        `INSERT INTO seating_analytics (date_key, lookup_count, updated_at)
+         VALUES ($1, 1, NOW())
+         ON CONFLICT (date_key)
+         DO UPDATE SET lookup_count = seating_analytics.lookup_count + 1, updated_at = NOW()`,
+        [dateKey]
+      ),
+      pool.query(
+        `INSERT INTO seating_lookup_logs (id, date_key, timestamp_ms, enrollment_number, room_number, course_summary, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          logEntry.id,
+          logEntry.dateKey,
+          logEntry.timestampMs,
+          logEntry.enrollmentNumber,
+          logEntry.roomNumber,
+          logEntry.courseSummary,
+          logEntry.status,
+        ]
+      ),
+    ]);
     return;
   }
 
   if (backend === "redis") {
-    await getRedisClient().hincrby(REDIS_ANALYTICS_KEY, dateKey, 1);
+    const redis = getRedisClient();
+    await redis.hincrby(REDIS_ANALYTICS_KEY, dateKey, 1);
+    const prevLogs = (await redis.get<LookupLogEntry[]>(REDIS_LOGS_KEY)) ?? [];
+    const nextLogs = [logEntry, ...prevLogs].slice(0, 200);
+    await redis.set(REDIS_LOGS_KEY, nextLogs);
     return;
   }
 
@@ -401,22 +459,171 @@ export async function recordSeatLookup(nowMs = Date.now()): Promise<void> {
     fs.mkdirSync(dir, { recursive: true });
   }
   let counts: Record<string, number> = {};
+  let logs: LookupLogEntry[] = [];
   if (fs.existsSync(LOCAL_ANALYTICS_PATH)) {
     try {
       const parsed = JSON.parse(
         fs.readFileSync(LOCAL_ANALYTICS_PATH, "utf-8")
-      ) as { counts?: Record<string, number> };
+      ) as { counts?: Record<string, number>; logs?: LookupLogEntry[] };
       counts = parsed.counts ?? {};
+      logs = Array.isArray(parsed.logs) ? parsed.logs : [];
     } catch {
       counts = {};
+      logs = [];
     }
   }
   counts[dateKey] = Number(counts[dateKey] ?? 0) + 1;
+  logs = [logEntry, ...logs].slice(0, 200);
   fs.writeFileSync(
     LOCAL_ANALYTICS_PATH,
-    JSON.stringify({ counts }),
+    JSON.stringify({ counts, logs }),
     "utf-8"
   );
+}
+
+function getLast7IstDateKeys(nowMs = Date.now()): Array<{ dateKey: string; label: string }> {
+  const days: Array<{ dateKey: string; label: string }> = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const ts = nowMs - offset * 24 * 60 * 60 * 1000;
+    const dateKey = getIstDateKey(ts);
+    const label = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+    }).format(new Date(ts));
+    days.push({ dateKey, label });
+  }
+  return days;
+}
+
+function aggregateTopItems(values: string[], limit = 5): Array<{ name: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const raw of values) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    counts.set(clean, (counts.get(clean) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, limit);
+}
+
+export async function getLookupAnalyticsReport(
+  nowMs = Date.now()
+): Promise<LookupAnalyticsReport> {
+  const days = getLast7IstDateKeys(nowMs);
+  const todayKey = days[days.length - 1].dateKey;
+  const backend = getStorageBackendName();
+
+  if (backend === "unconfigured") {
+    return {
+      dailyBreakdown: days.map((d) => ({ ...d, count: 0 })),
+      topRoomsToday: [],
+      topCoursesToday: [],
+      recentLogs: [],
+    };
+  }
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const dateKeys = days.map((d) => d.dateKey);
+    const [dailyRes, todayLogsRes, recentRes] = await Promise.all([
+      pool.query(
+        `SELECT date_key, lookup_count FROM seating_analytics WHERE date_key = ANY($1::text[])`,
+        [dateKeys]
+      ),
+      pool.query(
+        `SELECT room_number, course_summary, status FROM seating_lookup_logs WHERE date_key = $1 ORDER BY timestamp_ms DESC LIMIT 1000`,
+        [todayKey]
+      ),
+      pool.query(
+        `SELECT id, date_key, timestamp_ms, enrollment_number, room_number, course_summary, status
+         FROM seating_lookup_logs
+         ORDER BY timestamp_ms DESC
+         LIMIT 30`
+      ),
+    ]);
+
+    const countMap = new Map<string, number>();
+    for (const row of dailyRes.rows) {
+      countMap.set(String(row.date_key), Number(row.lookup_count));
+    }
+
+    const topRoomsToday = aggregateTopItems(
+      todayLogsRes.rows
+        .filter((r) => r.status === "Unlocked")
+        .map((r) => String(r.room_number ?? ""))
+    );
+    const topCoursesToday = aggregateTopItems(
+      todayLogsRes.rows.map((r) => String(r.course_summary ?? ""))
+    );
+
+    const recentLogs: LookupLogEntry[] = recentRes.rows.map((r) => {
+      const ts = Number(r.timestamp_ms);
+      return {
+        id: String(r.id),
+        dateKey: String(r.date_key),
+        timestampMs: ts,
+        istTimeLabel: formatIstClock(ts),
+        enrollmentNumber: String(r.enrollment_number),
+        roomNumber: String(r.room_number ?? ""),
+        courseSummary: String(r.course_summary ?? ""),
+        status: r.status as LookupStatus,
+      };
+    });
+
+    return {
+      dailyBreakdown: days.map((d) => ({
+        ...d,
+        count: countMap.get(d.dateKey) ?? 0,
+      })),
+      topRoomsToday,
+      topCoursesToday,
+      recentLogs,
+    };
+  }
+
+  let counts: Record<string, number> = {};
+  let logs: LookupLogEntry[] = [];
+
+  if (backend === "redis") {
+    const redis = getRedisClient();
+    const [rawCounts, rawLogs] = await Promise.all([
+      redis.hgetall<Record<string, number | string>>(REDIS_ANALYTICS_KEY),
+      redis.get<LookupLogEntry[]>(REDIS_LOGS_KEY),
+    ]);
+    if (rawCounts) {
+      for (const [k, v] of Object.entries(rawCounts)) {
+        counts[k] = Number(v ?? 0);
+      }
+    }
+    logs = Array.isArray(rawLogs) ? rawLogs : [];
+  } else if (fs.existsSync(LOCAL_ANALYTICS_PATH)) {
+    try {
+      const parsed = JSON.parse(
+        fs.readFileSync(LOCAL_ANALYTICS_PATH, "utf-8")
+      ) as { counts?: Record<string, number>; logs?: LookupLogEntry[] };
+      counts = parsed.counts ?? {};
+      logs = Array.isArray(parsed.logs) ? parsed.logs : [];
+    } catch {
+      counts = {};
+      logs = [];
+    }
+  }
+
+  const todayLogs = logs.filter((l) => l.dateKey === todayKey);
+  return {
+    dailyBreakdown: days.map((d) => ({
+      ...d,
+      count: Number(counts[d.dateKey] ?? 0),
+    })),
+    topRoomsToday: aggregateTopItems(
+      todayLogs.filter((l) => l.status === "Unlocked").map((l) => l.roomNumber)
+    ),
+    topCoursesToday: aggregateTopItems(todayLogs.map((l) => l.courseSummary)),
+    recentLogs: logs.slice(0, 30),
+  };
 }
 
 export async function getDatabaseSummary() {
@@ -653,6 +860,40 @@ export function normalizeReleaseWindowMode(raw: unknown): ReleaseWindowMode {
   return "30m";
 }
 
+interface SettingsObject {
+  releaseWindowMode?: string;
+  portalDisabled?: boolean;
+  portalDisabledMessage?: string;
+}
+
+async function readSettingsObject(): Promise<SettingsObject> {
+  const backend = getStorageBackendName();
+  if (backend === "redis") {
+    return (await getRedisClient().get<SettingsObject>(REDIS_SETTINGS_KEY)) ?? {};
+  }
+  if (!fs.existsSync(LOCAL_SETTINGS_PATH)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(LOCAL_SETTINGS_PATH, "utf-8")) as SettingsObject;
+  } catch {
+    return {};
+  }
+}
+
+async function writeSettingsObject(patch: Partial<SettingsObject>): Promise<void> {
+  const backend = assertConfiguredBackend();
+  const prev = await readSettingsObject();
+  const next: SettingsObject = { ...prev, ...patch };
+  if (backend === "redis") {
+    await getRedisClient().set(REDIS_SETTINGS_KEY, next);
+    return;
+  }
+  const dir = path.dirname(LOCAL_SETTINGS_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(LOCAL_SETTINGS_PATH, JSON.stringify(next), "utf-8");
+}
+
 export async function getReleaseWindowMode(): Promise<ReleaseWindowMode> {
   const backend = getStorageBackendName();
   if (backend === "unconfigured") return "30m";
@@ -665,22 +906,8 @@ export async function getReleaseWindowMode(): Promise<ReleaseWindowMode> {
     return normalizeReleaseWindowMode(res.rows[0]?.value);
   }
 
-  if (backend === "redis") {
-    const val = await getRedisClient().get<{ releaseWindowMode?: string }>(
-      REDIS_SETTINGS_KEY
-    );
-    return normalizeReleaseWindowMode(val?.releaseWindowMode);
-  }
-
-  if (!fs.existsSync(LOCAL_SETTINGS_PATH)) return "30m";
-  try {
-    const parsed = JSON.parse(fs.readFileSync(LOCAL_SETTINGS_PATH, "utf-8")) as {
-      releaseWindowMode?: string;
-    };
-    return normalizeReleaseWindowMode(parsed.releaseWindowMode);
-  } catch {
-    return "30m";
-  }
+  const obj = await readSettingsObject();
+  return normalizeReleaseWindowMode(obj.releaseWindowMode);
 }
 
 export async function setReleaseWindowMode(mode: ReleaseWindowMode): Promise<void> {
@@ -698,20 +925,61 @@ export async function setReleaseWindowMode(mode: ReleaseWindowMode): Promise<voi
     return;
   }
 
-  if (backend === "redis") {
-    await getRedisClient().set(REDIS_SETTINGS_KEY, { releaseWindowMode: clean });
-    return;
+  await writeSettingsObject({ releaseWindowMode: clean });
+}
+
+export async function getPortalAvailability(): Promise<PortalAvailability> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") {
+    return { disabled: false, message: DEFAULT_PORTAL_DISABLED_MESSAGE };
   }
 
-  const dir = path.dirname(LOCAL_SETTINGS_PATH);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const res = await pool.query(
+      `SELECT key, value FROM seating_settings WHERE key IN ('portal_disabled', 'portal_disabled_message')`
+    );
+    let disabled = false;
+    let message = DEFAULT_PORTAL_DISABLED_MESSAGE;
+    for (const row of res.rows) {
+      if (row.key === "portal_disabled") disabled = row.value === "true";
+      if (row.key === "portal_disabled_message" && String(row.value).trim()) {
+        message = String(row.value).trim();
+      }
+    }
+    return { disabled, message };
   }
-  fs.writeFileSync(
-    LOCAL_SETTINGS_PATH,
-    JSON.stringify({ releaseWindowMode: clean }),
-    "utf-8"
-  );
+
+  const obj = await readSettingsObject();
+  return {
+    disabled: Boolean(obj.portalDisabled),
+    message: obj.portalDisabledMessage?.trim() || DEFAULT_PORTAL_DISABLED_MESSAGE,
+  };
+}
+
+export async function setPortalAvailability(
+  next: PortalAvailability
+): Promise<PortalAvailability> {
+  const backend = assertConfiguredBackend();
+  const disabled = Boolean(next.disabled);
+  const message = next.message.trim() || DEFAULT_PORTAL_DISABLED_MESSAGE;
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    await pool.query(
+      `INSERT INTO seating_settings (key, value, updated_at)
+       VALUES ('portal_disabled', $1, NOW()), ('portal_disabled_message', $2, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [disabled ? "true" : "false", message]
+    );
+    return { disabled, message };
+  }
+
+  await writeSettingsObject({
+    portalDisabled: disabled,
+    portalDisabledMessage: message,
+  });
+  return { disabled, message };
 }
 
 export async function findSeats(
@@ -846,9 +1114,31 @@ export async function findSeats(
       nowMs
     );
 
-    if (evaluated.results.length > 0) {
+    if (isValidEnrollment && compactQuery.length >= 4) {
+      const firstResult = evaluated.results[0];
+      const status: LookupStatus = !firstResult
+        ? "Not Found"
+        : firstResult.status === "unlocked"
+          ? "Unlocked"
+          : "Pre-Exam Locked";
+      const roomNumber =
+        firstResult?.status === "unlocked" ? firstResult.seat.roomNumber : "";
+      const courseSummary =
+        firstResult?.status === "unlocked"
+          ? firstResult.seat.courseSummary
+          : firstResult?.status === "locked"
+            ? firstResult.courseSummary
+            : "";
       try {
-        await recordSeatLookup(nowMs);
+        await recordSeatLookup(
+          {
+            enrollmentNumber: compactQuery,
+            roomNumber,
+            courseSummary,
+            status,
+          },
+          nowMs
+        );
       } catch {
         // Non-blocking analytics
       }
@@ -881,9 +1171,31 @@ export async function findSeats(
     nowMs
   );
 
-  if (evaluated.results.length > 0) {
+  if (isValidEnrollment && compactQuery.length >= 4) {
+    const firstResult = evaluated.results[0];
+    const status: LookupStatus = !firstResult
+      ? "Not Found"
+      : firstResult.status === "unlocked"
+        ? "Unlocked"
+        : "Pre-Exam Locked";
+    const roomNumber =
+      firstResult?.status === "unlocked" ? firstResult.seat.roomNumber : "";
+    const courseSummary =
+      firstResult?.status === "unlocked"
+        ? firstResult.seat.courseSummary
+        : firstResult?.status === "locked"
+          ? firstResult.courseSummary
+          : "";
     try {
-      await recordSeatLookup(nowMs);
+      await recordSeatLookup(
+        {
+          enrollmentNumber: compactQuery,
+          roomNumber,
+          courseSummary,
+          status,
+        },
+        nowMs
+      );
     } catch {
       // Non-blocking analytics
     }

@@ -1,5 +1,9 @@
 import React from "react";
-import { findSeats } from "@/lib/storage";
+import {
+  DEFAULT_PORTAL_DISABLED_MESSAGE,
+  findSeats,
+  getPortalAvailability,
+} from "@/lib/storage";
 import type { ReleaseWindowMode, StudentExamResult } from "@/lib/types";
 import { StudentLookupClient } from "@/components/StudentLookupClient";
 
@@ -17,6 +21,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     compactQuery.length > 0 && !/^\d{4,20}$/.test(compactQuery);
   const lookupQuery = isInvalidQuery ? "" : compactQuery;
 
+  let portalAvailability = {
+    disabled: false,
+    message: DEFAULT_PORTAL_DISABLED_MESSAGE,
+  };
+
   let initialData = {
     results: [] as StudentExamResult[],
     expiredCount: 0,
@@ -30,24 +39,29 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   };
 
   try {
-    const res = await findSeats(lookupQuery);
-    initialData = {
-      results: res.results,
-      expiredCount: res.expiredCount,
-      releaseWindowMode: res.releaseWindowMode,
-      serverNowMs: res.serverNowMs,
-      exact: res.exact,
-      suggestions: res.suggestions,
-      totalStoredStudents: res.totalStoredStudents,
-      activeShiftCount: res.activeShiftCount,
-      examTitles: res.examTitles,
-    };
+    portalAvailability = await getPortalAvailability();
+    if (!portalAvailability.disabled) {
+      const res = await findSeats(lookupQuery);
+      initialData = {
+        results: res.results,
+        expiredCount: res.expiredCount,
+        releaseWindowMode: res.releaseWindowMode,
+        serverNowMs: res.serverNowMs,
+        exact: res.exact,
+        suggestions: res.suggestions,
+        totalStoredStudents: res.totalStoredStudents,
+        activeShiftCount: res.activeShiftCount,
+        examTitles: res.examTitles,
+      };
+    }
   } catch {
     // Graceful empty state if DB is temporarily unreachable
   }
 
   return (
     <StudentLookupClient
+      initialPortalDisabled={portalAvailability.disabled}
+      initialPortalDisabledMessage={portalAvailability.message}
       initialTotalStudents={initialData.totalStoredStudents}
       initialShiftCount={initialData.activeShiftCount}
       initialExamTitles={initialData.examTitles}

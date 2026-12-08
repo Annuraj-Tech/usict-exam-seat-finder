@@ -45,6 +45,8 @@ interface CachedLookup {
 }
 
 interface StudentLookupClientProps {
+  initialPortalDisabled: boolean;
+  initialPortalDisabledMessage: string;
   initialTotalStudents: number;
   initialShiftCount: number;
   initialExamTitles: string[];
@@ -74,6 +76,8 @@ function formatCountdown(remainingMs: number): string {
 }
 
 export function StudentLookupClient({
+  initialPortalDisabled,
+  initialPortalDisabledMessage,
   initialTotalStudents,
   initialShiftCount,
   initialExamTitles,
@@ -86,6 +90,10 @@ export function StudentLookupClient({
   initialSuggestions = [],
   initialError = null,
 }: StudentLookupClientProps) {
+  const [portalDisabled, setPortalDisabled] = useState(initialPortalDisabled);
+  const [portalDisabledMessage, setPortalDisabledMessage] = useState(
+    initialPortalDisabledMessage
+  );
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<StudentExamResult[]>(initialResults);
   const [expiredCount, setExpiredCount] = useState(initialExpiredCount);
@@ -208,6 +216,14 @@ export function StudentLookupClient({
 
         const res = await fetch(`/api/search?q=${encodeURIComponent(compact)}`);
         const data = await res.json();
+        if (res.status === 503 && data?.portalDisabled) {
+          setPortalDisabled(true);
+          if (typeof data.message === "string" && data.message.trim()) {
+            setPortalDisabledMessage(data.message.trim());
+          }
+          setResults([]);
+          return;
+        }
         if (!res.ok) {
           throw new Error(data.error || "Unable to search seating records.");
         }
@@ -260,6 +276,10 @@ export function StudentLookupClient({
 
   // Initial mount: cache valid unlocked results OR restore non-expired cache
   useEffect(() => {
+    if (initialPortalDisabled) {
+      return;
+    }
+
     if (initialQuery.trim()) {
       if (initialResults.length > 0) {
         saveUnlockedToCache(initialQuery.trim(), initialResults, initialExact);
@@ -277,9 +297,16 @@ export function StudentLookupClient({
     }
 
     fetch("/api/search?q=")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
+      .then(async (r) => ({ status: r.status, data: await r.json().catch(() => null) }))
+      .then(({ status, data }) => {
         if (!data) return;
+        if (status === 503 && data.portalDisabled) {
+          setPortalDisabled(true);
+          if (typeof data.message === "string" && data.message.trim()) {
+            setPortalDisabledMessage(data.message.trim());
+          }
+          return;
+        }
         if (typeof data.serverNowMs === "number") {
           setClockOffsetMs(data.serverNowMs - Date.now());
           setNowMs(data.serverNowMs);
@@ -299,6 +326,7 @@ export function StudentLookupClient({
       })
       .catch(() => {});
   }, [
+    initialPortalDisabled,
     initialQuery,
     initialResults,
     initialExact,
@@ -433,7 +461,7 @@ export function StudentLookupClient({
             className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
           >
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            Coordinator
+            Admin Login
           </Link>
         }
       />
@@ -442,35 +470,40 @@ export function StudentLookupClient({
       <header className="mx-auto max-w-xl px-4 pt-5 pb-6 text-white">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-400/30">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-400/30">
               <Compass className="h-5 w-5" />
             </div>
             <div>
               <h1 className="text-base font-bold tracking-tight sm:text-lg">
-                Examination Seating Finder
+                USICT Examination Seating Allocation System
               </h1>
               <p className="text-[11px] text-slate-400">
-                Official Room, Row &amp; Desk Locator
+                Room, Row &amp; Desk Assignment Locator
               </p>
             </div>
           </div>
 
-          {totalStored > 0 ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-400/25">
+          {portalDisabled ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-400/25">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              Portal Offline
+            </span>
+          ) : totalStored > 0 ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-400/25">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               {shiftCount > 1
                 ? `${shiftCount} Active Schedules • ${totalStored} Seats`
                 : `${totalStored} Seats Published`}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-400/25">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-400/25">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
               No Schedule Published
             </span>
           )}
         </div>
 
-        {totalStored > 0 && examTitles.length > 0 && (
+        {!portalDisabled && totalStored > 0 && examTitles.length > 0 && (
           <p className="mt-3 text-xs font-medium text-slate-300">
             {shiftCount > 1 ? "Active Examinations: " : "Active Examination: "}
             <span className="font-bold text-white">
@@ -481,8 +514,22 @@ export function StudentLookupClient({
       </header>
 
       {/* Main Search & Results Container */}
-      <main className="mx-auto max-w-xl px-4 pb-16">
-        {/* Search Card */}
+      <main className="mx-auto w-full max-w-xl px-4 pb-16">
+        {portalDisabled ? (
+          <section className="rounded-3xl border border-amber-200 bg-white p-6 text-center shadow-xl shadow-slate-900/10 sm:p-8">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+              <Clock className="h-7 w-7" />
+            </div>
+            <h2 className="mt-4 text-lg font-extrabold text-slate-900 sm:text-xl">
+              Portal Temporarily Unavailable
+            </h2>
+            <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
+              {portalDisabledMessage}
+            </p>
+          </section>
+        ) : (
+          <>
+            {/* Search Card */}
         <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xl shadow-slate-900/10 sm:p-6">
           <form onSubmit={handleSubmit} className="space-y-3">
             <label
@@ -612,7 +659,7 @@ export function StudentLookupClient({
               </h2>
               <p className="mt-1.5 text-sm text-slate-600">
                 {totalStored === 0
-                  ? "No examination seating schedule has been published yet. Please refer to the official notice board."
+                  ? "No examination seating schedule has been published yet. Please refer to the examination notice board."
                   : "Please verify your Enrollment Number and try again."}
               </p>
 
@@ -942,6 +989,8 @@ export function StudentLookupClient({
             );
           })}
         </div>
+          </>
+        )}
       </main>
 
       <UniversityFooter maxWidthClass="max-w-xl" />

@@ -20,6 +20,7 @@ import {
   Lock,
   LogOut,
   PlusCircle,
+  Power,
   RefreshCw,
   ShieldAlert,
   Trash2,
@@ -27,7 +28,9 @@ import {
   X,
 } from "lucide-react";
 import type {
+  LookupAnalyticsReport,
   ParsedSeatingData,
+  PortalAvailability,
   ReleaseWindowMode,
   RoomLayout,
   SeatEntry,
@@ -54,6 +57,7 @@ interface AdminDashboardClientProps {
   initialPasswordConfigured: boolean;
   initialSummary: AdminSummary | null;
   initialReleaseWindowMode: ReleaseWindowMode;
+  initialPortalAvailability: PortalAvailability;
   initialSummaryError?: string | null;
 }
 
@@ -84,6 +88,7 @@ export function AdminDashboardClient({
   initialPasswordConfigured,
   initialSummary,
   initialReleaseWindowMode,
+  initialPortalAvailability,
   initialSummaryError = null,
 }: AdminDashboardClientProps) {
   const [authenticated, setAuthenticated] = useState(initialAuthenticated);
@@ -93,8 +98,22 @@ export function AdminDashboardClient({
     initialReleaseWindowMode
   );
   const [savingWindowMode, setSavingWindowMode] = useState(false);
+  const [portalDisabled, setPortalDisabled] = useState(
+    initialPortalAvailability.disabled
+  );
+  const [portalMessageInput, setPortalMessageInput] = useState(
+    initialPortalAvailability.message
+  );
+  const [savingAvailability, setSavingAvailability] = useState(false);
   const [istClockText, setIstClockText] = useState<string>("");
   const [summaryError, setSummaryError] = useState<string | null>(initialSummaryError);
+
+  // Analytics Modal state
+  const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+  const [analyticsReport, setAnalyticsReport] =
+    useState<LookupAnalyticsReport | null>(null);
 
   // Login form state
   const [password, setPassword] = useState("");
@@ -176,6 +195,67 @@ export function AdminDashboardClient({
     }
   }, [authenticated, summary, refreshRoomList]);
 
+  async function openAnalyticsModal() {
+    setIsAnalyticsOpen(true);
+    setAnalyticsLoading(true);
+    setAnalyticsError(null);
+    try {
+      const res = await fetch("/api/admin/analytics");
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to load search analytics.");
+      }
+      setAnalyticsReport(data as LookupAnalyticsReport);
+    } catch (err) {
+      setAnalyticsError(
+        err instanceof Error ? err.message : "Failed to load search analytics."
+      );
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }
+
+  async function updatePortalAvailability(
+    nextDisabled: boolean,
+    nextMessage: string
+  ) {
+    setSavingAvailability(true);
+    setStatusBanner(null);
+    try {
+      const res = await fetch("/api/admin/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          portalDisabled: nextDisabled,
+          portalDisabledMessage: nextMessage,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to update portal availability.");
+      }
+      const next = data.portalAvailability as PortalAvailability;
+      setPortalDisabled(next.disabled);
+      setPortalMessageInput(next.message);
+      setStatusBanner({
+        type: "success",
+        text: next.disabled
+          ? "Student portal has been temporarily disabled."
+          : "Student portal is now active and accessible.",
+      });
+    } catch (err) {
+      setStatusBanner({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to update portal availability.",
+      });
+    } finally {
+      setSavingAvailability(false);
+    }
+  }
+
   async function handleReleaseWindowChange(nextMode: ReleaseWindowMode) {
     setSavingWindowMode(true);
     setStatusBanner(null);
@@ -246,6 +326,10 @@ export function AdminDashboardClient({
       setSummary(data.summary ?? null);
       if (data.releaseWindowMode) {
         setReleaseWindowMode(data.releaseWindowMode);
+      }
+      if (data.portalAvailability) {
+        setPortalDisabled(Boolean(data.portalAvailability.disabled));
+        setPortalMessageInput(data.portalAvailability.message);
       }
       setSummaryError(null);
       setPassword("");
@@ -477,7 +561,7 @@ export function AdminDashboardClient({
         <div className="mx-auto flex max-w-2xl items-center justify-between px-4 py-3">
           <div>
             <h1 className="text-base font-bold">
-              Examination Coordinator Portal
+              Examination Admin Portal
             </h1>
             <p className="text-[11px] text-slate-400">
               Examination Seating Schedule &amp; Notice Board Management
@@ -505,15 +589,15 @@ export function AdminDashboardClient({
               <Lock className="h-6 w-6" />
             </div>
             <h2 className="mt-4 text-center text-xl font-bold text-slate-900">
-              Coordinator Login
+              Admin Login
             </h2>
             <p className="mt-1 text-center text-sm text-slate-500">
-              Enter your authorized coordinator password to manage examination seating schedules.
+              Enter your authorized admin password to manage examination seating schedules.
             </p>
 
             {!passwordConfigured && (
               <div className="mt-4 rounded-2xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-                Coordinator portal credentials are not configured. Please contact the system administrator.
+                Admin portal credentials are not configured. Please contact the system administrator.
               </div>
             )}
 
@@ -523,7 +607,7 @@ export function AdminDashboardClient({
                   htmlFor="admin-pw"
                   className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
                 >
-                  Coordinator Password
+                  Admin Password
                 </label>
                 <div className="relative mt-1.5">
                   <input
@@ -531,7 +615,7 @@ export function AdminDashboardClient({
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter coordinator password"
+                    placeholder="Enter admin password"
                     autoComplete="current-password"
                     required
                     className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50 py-3 pr-11 pl-4 text-base text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none"
@@ -594,15 +678,24 @@ export function AdminDashboardClient({
 
             {/* Lightweight Lookup Analytics Strip */}
             <section className="grid grid-cols-3 gap-2.5">
-              <div className="rounded-2xl border border-slate-200 bg-white px-3.5 py-3 shadow-2xs">
+              <button
+                type="button"
+                onClick={openAnalyticsModal}
+                className="group cursor-pointer rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-left shadow-2xs transition hover:border-emerald-400 hover:bg-emerald-50/30 active:scale-[0.99]"
+              >
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
-                  <BarChart3 className="h-3.5 w-3.5 text-emerald-600" />
+                  <BarChart3 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                   <span>Total Seat Lookups Today</span>
                 </div>
-                <p className="mt-1 text-xl font-extrabold text-slate-900">
-                  {summary?.lookupsToday ?? 0}
-                </p>
-              </div>
+                <div className="mt-1 flex items-baseline justify-between gap-1">
+                  <p className="text-xl font-extrabold text-slate-900">
+                    {summary?.lookupsToday ?? 0}
+                  </p>
+                  <span className="text-[10px] font-bold text-emerald-700 group-hover:underline">
+                    View Details &rarr;
+                  </span>
+                </div>
+              </button>
 
               <div className="rounded-2xl border border-slate-200 bg-white px-3.5 py-3 shadow-2xs">
                 <p className="text-[11px] font-semibold text-slate-500">
@@ -1240,7 +1333,7 @@ export function AdminDashboardClient({
                         Change Password
                       </span>
                       <span className="block text-[11px] text-slate-500">
-                        Update coordinator portal access credentials.
+                        Update admin portal access credentials.
                       </span>
                     </span>
                   </span>
@@ -1259,7 +1352,7 @@ export function AdminDashboardClient({
                         Change Admin Password
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Update coordinator portal access credentials.
+                        Update admin portal access credentials.
                       </p>
                     </div>
                   </div>
@@ -1397,9 +1490,302 @@ export function AdminDashboardClient({
                 </form>
               </section>
             )}
+
+            {/* 5. Portal Availability Control Card */}
+            <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+                      portalDisabled
+                        ? "bg-amber-100 text-amber-700"
+                        : "bg-emerald-100 text-emerald-700"
+                    }`}
+                  >
+                    <Power className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Portal Availability Control
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Temporarily restrict public student lookups during schedule maintenance
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-bold ${
+                    portalDisabled
+                      ? "bg-amber-100 text-amber-900"
+                      : "bg-emerald-100 text-emerald-800"
+                  }`}
+                >
+                  {portalDisabled ? "Temporarily Disabled" : "Student Portal Active"}
+                </span>
+              </div>
+
+              <div className="mt-4 space-y-3">
+                <div>
+                  <label
+                    htmlFor="portal-maintenance-msg"
+                    className="block text-xs font-semibold text-slate-600"
+                  >
+                    Maintenance Notice Message (displayed on `/` when disabled)
+                  </label>
+                  <textarea
+                    id="portal-maintenance-msg"
+                    rows={2}
+                    value={portalMessageInput}
+                    onChange={(e) => setPortalMessageInput(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-800 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={savingAvailability}
+                    onClick={() =>
+                      updatePortalAvailability(!portalDisabled, portalMessageInput)
+                    }
+                    className={`flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-white shadow-xs transition active:scale-[0.99] disabled:opacity-60 ${
+                      portalDisabled
+                        ? "bg-emerald-600 hover:bg-emerald-700"
+                        : "bg-amber-600 hover:bg-amber-700"
+                    }`}
+                  >
+                    {savingAvailability ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Power className="h-4 w-4" />
+                    )}
+                    {portalDisabled
+                      ? "Re-enable Student Portal"
+                      : "Temporarily Disable Student Portal"}
+                  </button>
+
+                  {portalDisabled && (
+                    <button
+                      type="button"
+                      disabled={savingAvailability}
+                      onClick={() =>
+                        updatePortalAvailability(true, portalMessageInput)
+                      }
+                      className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      Save Notice
+                    </button>
+                  )}
+                </div>
+              </div>
+            </section>
           </>
         )}
       </main>
+
+      {/* Detailed Student Search Analytics Modal */}
+      {isAnalyticsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="analytics-modal-title"
+        >
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 px-5 py-4 text-white">
+              <div className="flex items-center gap-2.5">
+                <BarChart3 className="h-5 w-5 text-emerald-400" />
+                <div>
+                  <h2 id="analytics-modal-title" className="text-base font-bold">
+                    Student Lookup Analytics (IST)
+                  </h2>
+                  <p className="text-[11px] text-slate-300">
+                    7-day trend, top searched rooms/courses, and recent lookups
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAnalyticsOpen(false)}
+                aria-label="Close analytics modal"
+                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-slate-200 hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+              {analyticsLoading && (
+                <div className="flex items-center justify-center gap-2 py-12 text-sm font-medium text-slate-500">
+                  <Loader2 className="h-5 w-5 animate-spin text-emerald-600" />
+                  Loading search analytics...
+                </div>
+              )}
+
+              {analyticsError && (
+                <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-medium text-red-800">
+                  {analyticsError}
+                </div>
+              )}
+
+              {!analyticsLoading && analyticsReport && (
+                <>
+                  {/* Daily Breakdown (Last 7 Days IST) */}
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Daily Lookup Breakdown (Last 7 Days • IST)
+                    </h3>
+                    <div className="mt-2.5 space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                      {(() => {
+                        const maxCount = Math.max(
+                          1,
+                          ...analyticsReport.dailyBreakdown.map((d) => d.count)
+                        );
+                        return analyticsReport.dailyBreakdown.map((day) => {
+                          const pct = Math.round((day.count / maxCount) * 100);
+                          return (
+                            <div
+                              key={day.dateKey}
+                              className="flex items-center gap-3 text-xs"
+                            >
+                              <span className="w-16 shrink-0 font-semibold text-slate-700">
+                                {day.label}
+                              </span>
+                              <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">
+                                <div
+                                  className="h-full rounded-full bg-emerald-500 transition-all"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              <span className="w-10 shrink-0 text-right font-mono font-bold text-slate-900">
+                                {day.count}
+                              </span>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* Most Searched Rooms & Courses Today */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Most Searched Rooms Today
+                      </h3>
+                      {analyticsReport.topRoomsToday.length > 0 ? (
+                        <ul className="mt-2 space-y-1.5">
+                          {analyticsReport.topRoomsToday.map((item) => (
+                            <li
+                              key={item.name}
+                              className="flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="truncate font-semibold text-slate-800">
+                                {item.name}
+                              </span>
+                              <span className="rounded-md bg-white px-2 py-0.5 font-mono font-bold text-emerald-700 ring-1 ring-slate-200">
+                                {item.count}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-2 text-xs text-slate-400">
+                          No unlocked room lookups recorded today.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Most Searched Courses Today
+                      </h3>
+                      {analyticsReport.topCoursesToday.length > 0 ? (
+                        <ul className="mt-2 space-y-1.5">
+                          {analyticsReport.topCoursesToday.map((item) => (
+                            <li
+                              key={item.name}
+                              className="flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span
+                                className="truncate font-semibold text-slate-800"
+                                title={item.name}
+                              >
+                                {item.name}
+                              </span>
+                              <span className="shrink-0 rounded-md bg-white px-2 py-0.5 font-mono font-bold text-indigo-700 ring-1 ring-slate-200">
+                                {item.count}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-2 text-xs text-slate-400">
+                          No course lookups recorded today.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Recent Lookup Log */}
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Recent Lookup Log (Latest 30)
+                    </h3>
+                    {analyticsReport.recentLogs.length > 0 ? (
+                      <div className="mt-2 overflow-x-auto rounded-2xl border border-slate-200">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 text-[10px] uppercase text-slate-500">
+                            <tr>
+                              <th className="px-3 py-2">Timestamp (IST)</th>
+                              <th className="px-3 py-2">Enrollment No.</th>
+                              <th className="px-3 py-2">Room</th>
+                              <th className="px-3 py-2">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 bg-white">
+                            {analyticsReport.recentLogs.map((log) => (
+                              <tr key={log.id}>
+                                <td className="px-3 py-2 whitespace-nowrap text-slate-600">
+                                  {log.istTimeLabel}
+                                </td>
+                                <td className="px-3 py-2 font-mono font-semibold text-slate-900">
+                                  {log.enrollmentNumber}
+                                </td>
+                                <td className="px-3 py-2 text-slate-700">
+                                  {log.roomNumber || "—"}
+                                </td>
+                                <td className="px-3 py-2">
+                                  <span
+                                    className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                      log.status === "Unlocked"
+                                        ? "bg-emerald-100 text-emerald-800"
+                                        : log.status === "Pre-Exam Locked"
+                                          ? "bg-amber-100 text-amber-800"
+                                          : "bg-slate-100 text-slate-600"
+                                    }`}
+                                  >
+                                    {log.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <p className="mt-2 rounded-2xl border border-dashed border-slate-200 py-5 text-center text-xs text-slate-400">
+                        No search logs recorded yet.
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <UniversityFooter maxWidthClass="max-w-2xl" />
     </div>
