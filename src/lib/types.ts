@@ -72,10 +72,20 @@ export interface ParsedSeatingData {
 
 export type ReleaseWindowMode = "30m" | "90m" | "always";
 
+export interface AdjacentSeatInfo {
+  side: "Left" | "Right";
+  columnPosition: string;
+  branch: string;
+  enrollmentNumber: string | null;
+  displayValue: string;
+  vacant: boolean;
+}
+
 export interface UnlockedExamMatch {
   status: "unlocked";
   seat: SeatEntry;
   room: RoomLayout | null;
+  adjacentSeats?: AdjacentSeatInfo[];
   startTimestampMs: number | null;
   endTimestampMs: number | null;
   unlockTimestampMs: number | null;
@@ -125,6 +135,12 @@ export interface LookupAnalyticsReport {
 export interface PortalAvailability {
   disabled: boolean;
   message: string;
+}
+
+export interface ExamNotice {
+  active: boolean;
+  message: string;
+  updatedAt: string | null;
 }
 
 export interface SeatingDatabaseState {

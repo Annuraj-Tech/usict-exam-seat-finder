@@ -2,6 +2,7 @@ import { after, NextRequest, NextResponse } from "next/server";
 import {
   buildLookupAnalyticsDetails,
   findSeats,
+  getExamNotice,
   getPortalAvailability,
   recordSeatLookup,
 } from "@/lib/storage";
@@ -12,13 +13,18 @@ const SEARCH_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=30";
 
 export async function GET(req: NextRequest) {
   try {
-    const availability = await getPortalAvailability();
+    const [availability, examNotice] = await Promise.all([
+      getPortalAvailability(),
+      getExamNotice(),
+    ]);
+
     if (availability.disabled) {
       return NextResponse.json(
         {
           portalDisabled: true,
           message: availability.message,
           error: availability.message,
+          examNotice,
         },
         { status: 503, headers: { "Cache-Control": "no-store" } }
       );
@@ -60,11 +66,14 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json(result, {
-      headers: {
-        "Cache-Control": SEARCH_CACHE_CONTROL,
-      },
-    });
+    return NextResponse.json(
+      { ...result, examNotice },
+      {
+        headers: {
+          "Cache-Control": SEARCH_CACHE_CONTROL,
+        },
+      }
+    );
   } catch (err) {
     console.error("Search error:", err);
     return NextResponse.json(

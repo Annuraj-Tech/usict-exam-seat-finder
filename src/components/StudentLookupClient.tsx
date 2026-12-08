@@ -4,10 +4,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
+  AlertTriangle,
   BookOpen,
   Building2,
   Calendar,
   Check,
+  ChevronDown,
+  ClipboardList,
   Clock,
   Compass,
   Download,
@@ -20,10 +23,12 @@ import {
   Search,
   ShieldCheck,
   Timer,
+  Users,
   WifiOff,
   X,
 } from "lucide-react";
 import type {
+  ExamNotice,
   ReleaseWindowMode,
   StudentExamResult,
   UnlockedExamMatch,
@@ -47,6 +52,7 @@ interface CachedLookup {
 interface StudentLookupClientProps {
   initialPortalDisabled: boolean;
   initialPortalDisabledMessage: string;
+  initialExamNotice?: ExamNotice;
   initialTotalStudents: number;
   initialShiftCount: number;
   initialExamTitles: string[];
@@ -78,6 +84,7 @@ function formatCountdown(remainingMs: number): string {
 export function StudentLookupClient({
   initialPortalDisabled,
   initialPortalDisabledMessage,
+  initialExamNotice,
   initialTotalStudents,
   initialShiftCount,
   initialExamTitles,
@@ -94,6 +101,10 @@ export function StudentLookupClient({
   const [portalDisabledMessage, setPortalDisabledMessage] = useState(
     initialPortalDisabledMessage
   );
+  const [examNotice, setExamNotice] = useState<ExamNotice>(
+    initialExamNotice ?? { active: false, message: "", updatedAt: null }
+  );
+  const [showInstructions, setShowInstructions] = useState(true);
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<StudentExamResult[]>(initialResults);
   const [expiredCount, setExpiredCount] = useState(initialExpiredCount);
@@ -251,6 +262,9 @@ export function StudentLookupClient({
         if (Array.isArray(data.examTitles)) {
           setExamTitles(data.examTitles);
         }
+        if (data.examNotice) {
+          setExamNotice(data.examNotice as ExamNotice);
+        }
         saveUnlockedToCache(trimmed, nextResults, isExact);
       } catch (err) {
         const cached = readValidCache(Date.now() + clockOffsetMs);
@@ -322,6 +336,9 @@ export function StudentLookupClient({
         }
         if (Array.isArray(data.examTitles)) {
           setExamTitles(data.examTitles);
+        }
+        if (data.examNotice) {
+          setExamNotice(data.examNotice as ExamNotice);
         }
       })
       .catch(() => {});
@@ -529,6 +546,21 @@ export function StudentLookupClient({
           </section>
         ) : (
           <>
+            {examNotice.active && examNotice.message.trim() && (
+              <div
+                role="alert"
+                className="mb-4 overflow-hidden rounded-2xl border border-amber-300 bg-amber-50 shadow-lg shadow-slate-900/15"
+              >
+                <div className="flex items-center gap-2 bg-[#7A1C1C] px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-amber-200">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+                  Examination Cell Notice
+                </div>
+                <p className="px-4 py-3 text-sm font-semibold leading-relaxed text-slate-900">
+                  {examNotice.message}
+                </p>
+              </div>
+            )}
+
             {/* Search Card */}
         <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xl shadow-slate-900/10 sm:p-6">
           <form onSubmit={handleSubmit} className="space-y-3">
@@ -821,7 +853,7 @@ export function StudentLookupClient({
               );
             }
 
-            const { seat, room } = item;
+            const { seat, room, adjacentSeats } = item;
             const locationHint = getRoomLocationHint(seat.roomNumber);
             return (
               <article
@@ -940,6 +972,40 @@ export function StudentLookupClient({
                     </div>
                   </div>
 
+                  {/* Bench Partner / Adjacent Seat Verification */}
+                  {Array.isArray(adjacentSeats) && adjacentSeats.length > 0 && (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5">
+                      <Users className="mt-0.5 h-4 w-4 shrink-0 text-sky-700" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-sky-700">
+                          Bench Partner / Adjacent Seat
+                        </p>
+                        <div className="mt-0.5 space-y-0.5 text-sm font-semibold text-slate-800">
+                          {adjacentSeats.map((adj, aIdx) => (
+                            <p key={`${adj.side}_${aIdx}`} className="leading-snug">
+                              {adjacentSeats.length > 1 ? `${adj.side}: ` : ""}
+                              {adj.vacant ? (
+                                <span className="text-slate-600">
+                                  Vacant / Single Seat
+                                  {adj.branch ? ` (${adj.branch})` : ""}
+                                </span>
+                              ) : (
+                                <span>
+                                  {[adj.branch, adj.displayValue]
+                                    .filter(Boolean)
+                                    .join(" • ")}
+                                  <span className="ml-1.5 text-xs font-medium text-sky-800">
+                                    ({adj.side} side)
+                                  </span>
+                                </span>
+                              )}
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Saveable Seat Pass (PNG) & Copy Direct Link */}
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
@@ -983,12 +1049,105 @@ export function StudentLookupClient({
                   </div>
 
                   {/* Visual Classroom Mini-Grid */}
-                  {room && <ClassroomMiniMap room={room} seat={seat} />}
+                  {room && (
+                    <ClassroomMiniMap
+                      room={room}
+                      seat={seat}
+                      adjacentSeats={adjacentSeats}
+                    />
+                  )}
                 </div>
               </article>
             );
           })}
         </div>
+
+        {/* Official Examination Hall Instructions */}
+        {!loading && results.some((r) => r.status === "unlocked") && (
+          <section className="mt-5 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+            <button
+              type="button"
+              onClick={() => setShowInstructions((v) => !v)}
+              aria-expanded={showInstructions}
+              className="flex w-full items-center justify-between gap-3 bg-slate-50 px-5 py-3.5 text-left transition hover:bg-slate-100"
+            >
+              <span className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#7A1C1C] text-white">
+                  <ClipboardList className="h-4 w-4" />
+                </span>
+                <span>
+                  <span className="block text-sm font-bold text-slate-900">
+                    Examination Hall Instructions
+                  </span>
+                  <span className="block text-[11px] text-slate-500">
+                    Mandatory guidelines for USICT / GGSIPU examinees
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${
+                  showInstructions ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {showInstructions && (
+              <ul className="divide-y divide-slate-100 border-t border-slate-200 px-5 py-2 text-xs leading-relaxed text-slate-700 sm:text-sm">
+                <li className="flex items-start gap-2.5 py-2.5">
+                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-[#7A1C1C]">
+                    1
+                  </span>
+                  <span>
+                    Report to the allotted examination room at least{" "}
+                    <strong className="font-semibold text-slate-900">
+                      15 minutes prior
+                    </strong>{" "}
+                    to the scheduled commencement time.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5 py-2.5">
+                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-[#7A1C1C]">
+                    2
+                  </span>
+                  <span>
+                    Carry your valid{" "}
+                    <strong className="font-semibold text-slate-900">
+                      University Admit Card
+                    </strong>{" "}
+                    and{" "}
+                    <strong className="font-semibold text-slate-900">
+                      USICT Student ID Card
+                    </strong>
+                    .
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5 py-2.5">
+                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-[#7A1C1C]">
+                    3
+                  </span>
+                  <span>
+                    <strong className="font-semibold text-slate-900">
+                      Mobile phones, smartwatches, and programmable electronic devices
+                    </strong>{" "}
+                    are strictly prohibited inside the examination hall.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5 py-2.5">
+                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-[#7A1C1C]">
+                    4
+                  </span>
+                  <span>
+                    Occupy only the designated{" "}
+                    <strong className="font-semibold text-slate-900">
+                      Row, Column, and Desk Number
+                    </strong>{" "}
+                    assigned above.
+                  </span>
+                </li>
+              </ul>
+            )}
+          </section>
+        )}
           </>
         )}
       </main>

@@ -2,9 +2,10 @@ import React from "react";
 import {
   DEFAULT_PORTAL_DISABLED_MESSAGE,
   findSeats,
+  getExamNotice,
   getPortalAvailability,
 } from "@/lib/storage";
-import type { ReleaseWindowMode, StudentExamResult } from "@/lib/types";
+import type { ExamNotice, ReleaseWindowMode, StudentExamResult } from "@/lib/types";
 import { StudentLookupClient } from "@/components/StudentLookupClient";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +26,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     disabled: false,
     message: DEFAULT_PORTAL_DISABLED_MESSAGE,
   };
+  let examNotice: ExamNotice = {
+    active: false,
+    message: "",
+    updatedAt: null,
+  };
 
   let initialData = {
     results: [] as StudentExamResult[],
@@ -39,7 +45,10 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   };
 
   try {
-    portalAvailability = await getPortalAvailability();
+    [portalAvailability, examNotice] = await Promise.all([
+      getPortalAvailability(),
+      getExamNotice(),
+    ]);
     if (!portalAvailability.disabled) {
       const res = await findSeats(lookupQuery);
       initialData = {
@@ -62,6 +71,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     <StudentLookupClient
       initialPortalDisabled={portalAvailability.disabled}
       initialPortalDisabledMessage={portalAvailability.message}
+      initialExamNotice={examNotice}
       initialTotalStudents={initialData.totalStoredStudents}
       initialShiftCount={initialData.activeShiftCount}
       initialExamTitles={initialData.examTitles}

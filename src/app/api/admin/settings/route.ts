@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
 import {
   DEFAULT_PORTAL_DISABLED_MESSAGE,
+  getExamNotice,
   getPortalAvailability,
   getReleaseWindowMode,
   normalizeReleaseWindowMode,
+  setExamNotice,
   setPortalAvailability,
   setReleaseWindowMode,
 } from "@/lib/storage";
@@ -17,11 +19,12 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const [releaseWindowMode, portalAvailability] = await Promise.all([
+  const [releaseWindowMode, portalAvailability, examNotice] = await Promise.all([
     getReleaseWindowMode(),
     getPortalAvailability(),
+    getExamNotice(),
   ]);
-  return NextResponse.json({ releaseWindowMode, portalAvailability });
+  return NextResponse.json({ releaseWindowMode, portalAvailability, examNotice });
 }
 
 export async function POST(req: NextRequest) {
@@ -35,6 +38,7 @@ export async function POST(req: NextRequest) {
       releaseWindowMode?: string;
       portalDisabled?: boolean;
       portalDisabledMessage?: string;
+      examNotice?: { active?: boolean; message?: string };
     };
 
     if (typeof body.releaseWindowMode === "string") {
@@ -59,14 +63,32 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const [releaseWindowMode, portalAvailability] = await Promise.all([
+    if (body.examNotice && typeof body.examNotice === "object") {
+      const currentNotice = await getExamNotice();
+      const nextActive =
+        typeof body.examNotice.active === "boolean"
+          ? body.examNotice.active
+          : currentNotice.active;
+      const nextMessage =
+        typeof body.examNotice.message === "string"
+          ? body.examNotice.message
+          : currentNotice.message;
+      await setExamNotice({
+        active: nextActive,
+        message: nextMessage,
+      });
+    }
+
+    const [releaseWindowMode, portalAvailability, examNotice] = await Promise.all([
       getReleaseWindowMode(),
       getPortalAvailability(),
+      getExamNotice(),
     ]);
     return NextResponse.json({
       ok: true,
       releaseWindowMode,
       portalAvailability,
+      examNotice,
     });
   } catch (err) {
     console.error("Settings update error:", err);

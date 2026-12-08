@@ -3,6 +3,8 @@ import path from "node:path";
 import { Redis } from "@upstash/redis";
 import { Pool } from "pg";
 import type {
+  AdjacentSeatInfo,
+  ExamNotice,
   LookupAnalyticsReport,
   LookupLogEntry,
   LookupStatus,
@@ -13,6 +15,7 @@ import type {
   SeatEntry,
   SeatingDatabaseState,
   StudentExamResult,
+  UnlockedExamMatch,
 } from "./types";
 import { evaluateSeatsAgainstWindow, formatIstClock, getIstDateKey } from "./exam-window";
 
@@ -314,6 +317,72 @@ function findTypoSuggestions(
     (a, b) => a.score - b.score || a.displayValue.localeCompare(b.displayValue)
   );
   return scored.slice(0, 5).map((s) => s.displayValue);
+}
+
+function computeAdjacentSeatsForSeat(
+  targetSeat: SeatEntry,
+  targetRoom: RoomLayout | null,
+  candidateSeats: SeatEntry[]
+): AdjacentSeatInfo[] {
+  const sameRowLayout = targetRoom?.rows.find(
+    (r) => r.rowIndex === targetSeat.rowIndex
+  );
+  const subCols = sameRowLayout?.subColumns ?? [];
+
+  if (subCols.length <= 1) {
+    return [
+      {
+        side: targetSeat.subColumnIndex === 0 ? "Right" : "Left",
+        columnPosition: "",
+        branch: "",
+        enrollmentNumber: null,
+        displayValue: "",
+        vacant: true,
+      },
+    ];
+  }
+
+  const neighborIndexes: number[] = [];
+  if (targetSeat.subColumnIndex > 0) {
+    neighborIndexes.push(targetSeat.subColumnIndex - 1);
+  }
+  if (targetSeat.subColumnIndex < subCols.length - 1) {
+    neighborIndexes.push(targetSeat.subColumnIndex + 1);
+  }
+
+  return neighborIndexes.map((neighborIdx) => {
+    const subCol = subCols.find((sc) => sc.subColumnIndex === neighborIdx);
+    const partner = candidateSeats.find(
+      (s) =>
+        s.examId === targetSeat.examId &&
+        s.pageNumber === targetSeat.pageNumber &&
+        s.rowIndex === targetSeat.rowIndex &&
+        s.subColumnIndex === neighborIdx &&
+        s.deskNumber === targetSeat.deskNumber
+    );
+    const side: "Left" | "Right" =
+      neighborIdx < targetSeat.subColumnIndex ? "Left" : "Right";
+
+    if (!partner) {
+      return {
+        side,
+        columnPosition: subCol?.columnPosition ?? side,
+        branch: subCol?.branch ?? "",
+        enrollmentNumber: null,
+        displayValue: "",
+        vacant: true,
+      };
+    }
+
+    return {
+      side,
+      columnPosition: partner.columnPosition || subCol?.columnPosition || side,
+      branch: partner.branch || subCol?.branch || "",
+      enrollmentNumber: partner.enrollmentNumber,
+      displayValue: partner.displayValue,
+      vacant: false,
+    };
+  });
 }
 
 function matchSeatsInMemory(
@@ -1170,6 +1239,35 @@ export async function findSeats(
       nowMs
     );
 
+    const unlockedMatches = evaluated.results.filter(
+      (r): r is UnlockedExamMatch => r.status === "unlocked"
+    );
+    if (unlockedMatches.length > 0) {
+      const deskRes = await pool.query(
+        `SELECT payload FROM seating_seats
+         WHERE exam_id = ANY($1::text[])
+           AND room_number = ANY($2::text[])
+           AND (payload->>'deskNumber')::int = ANY($3::int[])`,
+        [
+          Array.from(new Set(unlockedMatches.map((m) => m.seat.examId))),
+          Array.from(new Set(unlockedMatches.map((m) => m.seat.roomNumber))),
+          Array.from(new Set(unlockedMatches.map((m) => m.seat.deskNumber))),
+        ]
+      );
+      const candidateNeighbors: SeatEntry[] = deskRes.rows.map((r) =>
+        typeof r.payload === "string"
+          ? JSON.parse(r.payload)
+          : (r.payload as SeatEntry)
+      );
+      for (const item of unlockedMatches) {
+        item.adjacentSeats = computeAdjacentSeatsForSeat(
+          item.seat,
+          item.room,
+          candidateNeighbors
+        );
+      }
+    }
+
     if (!options?.skipAnalytics && isValidEnrollment && compactQuery.length >= 4) {
       try {
         void recordSeatLookup(
@@ -1213,6 +1311,17 @@ export async function findSeats(
     releaseWindowMode,
     nowMs
   );
+
+  const unlockedMemMatches = evaluated.results.filter(
+    (r): r is UnlockedExamMatch => r.status === "unlocked"
+  );
+  for (const item of unlockedMemMatches) {
+    item.adjacentSeats = computeAdjacentSeatsForSeat(
+      item.seat,
+      item.room,
+      state.seats
+    );
+  }
 
   if (!options?.skipAnalytics && isValidEnrollment && compactQuery.length >= 4) {
     try {
@@ -1356,6 +1465,120 @@ export async function checkDatabaseHealth(): Promise<{
   return { ok: true, backend };
 }
 
+interface LocalAdminSettingsObject {
+  admin_password_hash?: string;
+  exam_notice?: ExamNotice;
+}
+
+function readLocalAdminSettings(): LocalAdminSettingsObject {
+  if (!fs.existsSync(LOCAL_ADMIN_SETTINGS_PATH)) return {};
+  try {
+    return JSON.parse(
+      fs.readFileSync(LOCAL_ADMIN_SETTINGS_PATH, "utf-8")
+    ) as LocalAdminSettingsObject;
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalAdminSettings(patch: Partial<LocalAdminSettingsObject>): void {
+  const prev = readLocalAdminSettings();
+  const next: LocalAdminSettingsObject = { ...prev, ...patch };
+  const dir = path.dirname(LOCAL_ADMIN_SETTINGS_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(LOCAL_ADMIN_SETTINGS_PATH, JSON.stringify(next), "utf-8");
+}
+
+function normalizeExamNotice(raw: unknown): ExamNotice {
+  if (!raw || typeof raw !== "object") {
+    return { active: false, message: "", updatedAt: null };
+  }
+  const obj = raw as { active?: unknown; message?: unknown; updatedAt?: unknown };
+  const message = typeof obj.message === "string" ? obj.message.trim() : "";
+  return {
+    active: Boolean(obj.active) && message.length > 0,
+    message,
+    updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : null,
+  };
+}
+
+export async function getExamNotice(): Promise<ExamNotice> {
+  const backend = getStorageBackendName();
+  if (backend === "unconfigured") {
+    return { active: false, message: "", updatedAt: null };
+  }
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    const res = await pool.query(
+      `SELECT value FROM admin_settings WHERE key = 'exam_notice'`
+    );
+    const raw = res.rows[0]?.value;
+    if (typeof raw !== "string" || !raw) {
+      return { active: false, message: "", updatedAt: null };
+    }
+    try {
+      return normalizeExamNotice(JSON.parse(raw));
+    } catch {
+      return { active: false, message: "", updatedAt: null };
+    }
+  }
+
+  if (backend === "redis") {
+    const raw = await getRedisClient().hget<ExamNotice | string>(
+      REDIS_ADMIN_SETTINGS_KEY,
+      "exam_notice"
+    );
+    if (!raw) return { active: false, message: "", updatedAt: null };
+    if (typeof raw === "string") {
+      try {
+        return normalizeExamNotice(JSON.parse(raw));
+      } catch {
+        return { active: false, message: "", updatedAt: null };
+      }
+    }
+    return normalizeExamNotice(raw);
+  }
+
+  return normalizeExamNotice(readLocalAdminSettings().exam_notice);
+}
+
+export async function setExamNotice(next: {
+  active: boolean;
+  message: string;
+}): Promise<ExamNotice> {
+  const backend = assertConfiguredBackend();
+  const cleanMessage = next.message.trim();
+  const notice: ExamNotice = {
+    active: Boolean(next.active) && cleanMessage.length > 0,
+    message: cleanMessage,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (backend === "postgres") {
+    const pool = await ensurePgSchema();
+    await pool.query(
+      `INSERT INTO admin_settings (key, value, updated_at)
+       VALUES ('exam_notice', $1, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify(notice)]
+    );
+    return notice;
+  }
+
+  if (backend === "redis") {
+    await getRedisClient().hset(REDIS_ADMIN_SETTINGS_KEY, {
+      exam_notice: JSON.stringify(notice),
+    });
+    return notice;
+  }
+
+  writeLocalAdminSettings({ exam_notice: notice });
+  return notice;
+}
+
 export async function getAdminPasswordHash(): Promise<string | null> {
   const backend = getStorageBackendName();
   if (backend === "unconfigured") return null;
@@ -1377,18 +1600,11 @@ export async function getAdminPasswordHash(): Promise<string | null> {
     return typeof val === "string" && val.length > 0 ? val : null;
   }
 
-  if (!fs.existsSync(LOCAL_ADMIN_SETTINGS_PATH)) return null;
-  try {
-    const parsed = JSON.parse(
-      fs.readFileSync(LOCAL_ADMIN_SETTINGS_PATH, "utf-8")
-    ) as { admin_password_hash?: string };
-    return typeof parsed.admin_password_hash === "string" &&
-      parsed.admin_password_hash.length > 0
-      ? parsed.admin_password_hash
-      : null;
-  } catch {
-    return null;
-  }
+  const parsed = readLocalAdminSettings();
+  return typeof parsed.admin_password_hash === "string" &&
+    parsed.admin_password_hash.length > 0
+    ? parsed.admin_password_hash
+    : null;
 }
 
 export async function setAdminPasswordHash(hash: string): Promise<void> {
@@ -1412,13 +1628,5 @@ export async function setAdminPasswordHash(hash: string): Promise<void> {
     return;
   }
 
-  const dir = path.dirname(LOCAL_ADMIN_SETTINGS_PATH);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  fs.writeFileSync(
-    LOCAL_ADMIN_SETTINGS_PATH,
-    JSON.stringify({ admin_password_hash: hash }),
-    "utf-8"
-  );
+  writeLocalAdminSettings({ admin_password_hash: hash });
 }

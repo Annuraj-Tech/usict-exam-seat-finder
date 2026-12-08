@@ -9,6 +9,7 @@ import {
 } from "@/lib/auth";
 import {
   getDatabaseSummary,
+  getExamNotice,
   getPortalAvailability,
   getReleaseWindowMode,
 } from "@/lib/storage";
@@ -28,11 +29,13 @@ export async function GET() {
   }
 
   try {
-    const [summary, releaseWindowMode, portalAvailability] = await Promise.all([
-      getDatabaseSummary(),
-      getReleaseWindowMode(),
-      getPortalAvailability(),
-    ]);
+    const [summary, releaseWindowMode, portalAvailability, examNotice] =
+      await Promise.all([
+        getDatabaseSummary(),
+        getReleaseWindowMode(),
+        getPortalAvailability(),
+        getExamNotice(),
+      ]);
     return NextResponse.json({
       authenticated: true,
       passwordConfigured: true,
@@ -40,6 +43,7 @@ export async function GET() {
       summary,
       releaseWindowMode,
       portalAvailability,
+      examNotice,
     });
   } catch (err) {
     return NextResponse.json({
@@ -88,17 +92,20 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const [summary, releaseWindowMode, portalAvailability] = await Promise.all([
-    getDatabaseSummary(),
-    getReleaseWindowMode(),
-    getPortalAvailability(),
-  ]);
+  const [summary, releaseWindowMode, portalAvailability, examNotice] =
+    await Promise.all([
+      getDatabaseSummary(),
+      getReleaseWindowMode(),
+      getPortalAvailability(),
+      getExamNotice(),
+    ]);
   const res = NextResponse.json({
     authenticated: true,
     isDevFallback,
     summary,
     releaseWindowMode,
     portalAvailability,
+    examNotice,
   });
   res.cookies.set(getAdminCookieOptions(cookieVal));
   return res;

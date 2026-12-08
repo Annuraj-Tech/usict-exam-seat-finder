@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  ExamNotice,
   LookupAnalyticsReport,
   ParsedSeatingData,
   PortalAvailability,
@@ -58,6 +59,7 @@ interface AdminDashboardClientProps {
   initialSummary: AdminSummary | null;
   initialReleaseWindowMode: ReleaseWindowMode;
   initialPortalAvailability: PortalAvailability;
+  initialExamNotice: ExamNotice;
   initialSummaryError?: string | null;
 }
 
@@ -89,6 +91,7 @@ export function AdminDashboardClient({
   initialSummary,
   initialReleaseWindowMode,
   initialPortalAvailability,
+  initialExamNotice,
   initialSummaryError = null,
 }: AdminDashboardClientProps) {
   const [authenticated, setAuthenticated] = useState(initialAuthenticated);
@@ -105,6 +108,13 @@ export function AdminDashboardClient({
     initialPortalAvailability.message
   );
   const [savingAvailability, setSavingAvailability] = useState(false);
+  const [examNoticeActive, setExamNoticeActive] = useState(
+    initialExamNotice.active
+  );
+  const [examNoticeInput, setExamNoticeInput] = useState(
+    initialExamNotice.message
+  );
+  const [savingExamNotice, setSavingExamNotice] = useState(false);
   const [istClockText, setIstClockText] = useState<string>("");
   const [summaryError, setSummaryError] = useState<string | null>(initialSummaryError);
 
@@ -212,6 +222,54 @@ export function AdminDashboardClient({
       );
     } finally {
       setAnalyticsLoading(false);
+    }
+  }
+
+  async function updateExamNotice(nextActive: boolean, nextMessage: string) {
+    if (nextActive && !nextMessage.trim()) {
+      setStatusBanner({
+        type: "error",
+        text: "Please enter an announcement before publishing an exam notice.",
+      });
+      return;
+    }
+
+    setSavingExamNotice(true);
+    setStatusBanner(null);
+    try {
+      const res = await fetch("/api/admin/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          examNotice: {
+            active: nextActive,
+            message: nextActive ? nextMessage.trim() : "",
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to update examination notice.");
+      }
+      const saved = data.examNotice as ExamNotice;
+      setExamNoticeActive(saved.active);
+      setExamNoticeInput(saved.message);
+      setStatusBanner({
+        type: "success",
+        text: saved.active
+          ? "Emergency Examination Cell notice published on student portal."
+          : "Examination Cell notice cleared from student portal.",
+      });
+    } catch (err) {
+      setStatusBanner({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to update examination notice.",
+      });
+    } finally {
+      setSavingExamNotice(false);
     }
   }
 
@@ -330,6 +388,10 @@ export function AdminDashboardClient({
       if (data.portalAvailability) {
         setPortalDisabled(Boolean(data.portalAvailability.disabled));
         setPortalMessageInput(data.portalAvailability.message);
+      }
+      if (data.examNotice) {
+        setExamNoticeActive(Boolean(data.examNotice.active));
+        setExamNoticeInput(data.examNotice.message ?? "");
       }
       setSummaryError(null);
       setPassword("");
@@ -774,6 +836,87 @@ export function AdminDashboardClient({
                     </button>
                   );
                 })}
+              </div>
+            </section>
+
+            {/* Publish Exam Notice / Room Shift Alert Card */}
+            <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+                      examNoticeActive
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-rose-50 text-[#7A1C1C]"
+                    }`}
+                  >
+                    <AlertTriangle className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Publish Exam Notice / Room Shift Alert
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Display an urgent announcement above search on the student portal
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-bold ${
+                    examNoticeActive
+                      ? "bg-amber-100 text-amber-900 ring-1 ring-amber-300"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {examNoticeActive ? "Active on Portal" : "Cleared / Inactive"}
+                </span>
+              </div>
+
+              <div className="mt-4 space-y-3">
+                <div>
+                  <label
+                    htmlFor="exam-notice-input"
+                    className="block text-xs font-semibold text-slate-600"
+                  >
+                    Urgent Examination Cell Announcement
+                  </label>
+                  <textarea
+                    id="exam-notice-input"
+                    rows={2}
+                    value={examNoticeInput}
+                    onChange={(e) => setExamNoticeInput(e.target.value)}
+                    placeholder="Notice: Candidates allotted Room E-316 for Morning Shift are shifted to NBLT-201"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={savingExamNotice || !examNoticeInput.trim()}
+                    onClick={() => updateExamNotice(true, examNoticeInput)}
+                    className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#7A1C1C] px-4 py-2.5 text-sm font-bold text-white shadow-xs transition active:scale-[0.99] hover:bg-[#611515] disabled:cursor-not-allowed disabled:bg-slate-300"
+                  >
+                    {savingExamNotice ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 text-amber-300" />
+                    )}
+                    {examNoticeActive ? "Update Active Notice" : "Publish Exam Notice"}
+                  </button>
+
+                  {examNoticeActive && (
+                    <button
+                      type="button"
+                      disabled={savingExamNotice}
+                      onClick={() => updateExamNotice(false, "")}
+                      className="flex min-h-[46px] items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      Clear Notice
+                    </button>
+                  )}
+                </div>
               </div>
             </section>
 

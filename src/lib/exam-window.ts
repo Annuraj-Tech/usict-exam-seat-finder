@@ -1,4 +1,10 @@
-import type { ReleaseWindowMode, RoomLayout, SeatEntry, StudentExamResult } from "./types";
+import type {
+  AdjacentSeatInfo,
+  ReleaseWindowMode,
+  RoomLayout,
+  SeatEntry,
+  StudentExamResult,
+} from "./types";
 
 const IST_OFFSET_MS = 330 * 60 * 1000; // UTC+05:30
 
@@ -120,7 +126,11 @@ export function parseIstExamWindow(
 }
 
 export function evaluateSeatsAgainstWindow(
-  entries: Array<{ seat: SeatEntry; room: RoomLayout | null }>,
+  entries: Array<{
+    seat: SeatEntry;
+    room: RoomLayout | null;
+    adjacentSeats?: AdjacentSeatInfo[];
+  }>,
   mode: ReleaseWindowMode,
   nowMs = Date.now()
 ): {
@@ -129,12 +139,13 @@ export function evaluateSeatsAgainstWindow(
 } {
   if (mode === "always") {
     return {
-      results: entries.map(({ seat, room }) => {
+      results: entries.map(({ seat, room, adjacentSeats }) => {
         const win = parseIstExamWindow(seat.date, seat.time);
         return {
           status: "unlocked",
           seat,
           room,
+          adjacentSeats,
           startTimestampMs: win?.startMs ?? null,
           endTimestampMs: win?.endMs ?? null,
           unlockTimestampMs: win?.startMs ?? null,
@@ -149,7 +160,7 @@ export function evaluateSeatsAgainstWindow(
   const results: StudentExamResult[] = [];
   let expiredCount = 0;
 
-  for (const { seat, room } of entries) {
+  for (const { seat, room, adjacentSeats } of entries) {
     const win = parseIstExamWindow(seat.date, seat.time);
 
     // If a date/time could not be parsed, keep accessible rather than locking out indefinitely
@@ -158,6 +169,7 @@ export function evaluateSeatsAgainstWindow(
         status: "unlocked",
         seat,
         room,
+        adjacentSeats,
         startTimestampMs: null,
         endTimestampMs: null,
         unlockTimestampMs: null,
@@ -192,6 +204,7 @@ export function evaluateSeatsAgainstWindow(
         status: "unlocked",
         seat,
         room,
+        adjacentSeats,
         startTimestampMs: win.startMs,
         endTimestampMs: win.endMs,
         unlockTimestampMs: unlockMs,

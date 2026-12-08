@@ -1,29 +1,41 @@
 "use client";
 
 import React from "react";
-import type { RoomLayout, SeatEntry } from "@/lib/types";
+import type { AdjacentSeatInfo, RoomLayout, SeatEntry } from "@/lib/types";
 
 interface ClassroomMiniMapProps {
   room: RoomLayout;
   seat: SeatEntry;
+  adjacentSeats?: AdjacentSeatInfo[];
 }
 
-export function ClassroomMiniMap({ room, seat }: ClassroomMiniMapProps) {
+export function ClassroomMiniMap({
+  room,
+  seat,
+  adjacentSeats = [],
+}: ClassroomMiniMapProps) {
   const deskNumbers = Array.from({ length: room.maxDesks }, (_, i) => i + 1);
   const totalCols = room.rows.reduce((sum, r) => sum + r.subColumns.length, 0);
   const compactMode = totalCols >= 6;
+  const hasPartnerInGrid = adjacentSeats.some((a) => !a.vacant);
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 sm:p-4">
-      <div className="mb-2.5 flex items-center justify-between gap-2">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
           Examination Hall Layout
         </span>
-        <div className="flex items-center gap-3 text-[11px] text-slate-500">
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
           <span className="inline-flex items-center gap-1">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500 ring-2 ring-emerald-200" />
             Your Seat
           </span>
+          {hasPartnerInGrid && (
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-block h-2.5 w-2.5 rounded-sm bg-sky-200 ring-2 ring-sky-400" />
+              Bench Partner
+            </span>
+          )}
           <span className="inline-flex items-center gap-1">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-slate-300" />
             Occupied
@@ -117,6 +129,18 @@ export function ClassroomMiniMap({ room, seat }: ClassroomMiniMapProps) {
                             const isTargetSeat =
                               isTargetCol && d === seat.deskNumber;
                             const isOccupied = occupiedSet.has(d);
+                            const isAdjacentBench =
+                              isTargetRow &&
+                              !isTargetCol &&
+                              d === seat.deskNumber &&
+                              Math.abs(subCol.subColumnIndex - seat.subColumnIndex) === 1;
+                            const adjSide: "Left" | "Right" =
+                              subCol.subColumnIndex < seat.subColumnIndex
+                                ? "Left"
+                                : "Right";
+                            const adjInfo = isAdjacentBench
+                              ? adjacentSeats.find((a) => a.side === adjSide)
+                              : undefined;
 
                             if (isTargetSeat) {
                               return (
@@ -126,6 +150,29 @@ export function ClassroomMiniMap({ room, seat }: ClassroomMiniMapProps) {
                                   title={`YOUR SEAT: ${row.rowLabel} • ${subCol.columnPosition} • Desk #${d}`}
                                 >
                                   <span className="animate-pulse">YOU</span>
+                                </div>
+                              );
+                            }
+
+                            if (isAdjacentBench && adjInfo) {
+                              if (!adjInfo.vacant) {
+                                return (
+                                  <div
+                                    key={d}
+                                    className="flex h-7 items-center justify-center rounded-md bg-sky-100 px-1 text-[9px] font-extrabold text-sky-900 ring-2 ring-sky-400"
+                                    title={`Bench Partner (${adjInfo.side}): ${[adjInfo.branch, adjInfo.displayValue].filter(Boolean).join(" • ")}`}
+                                  >
+                                    ADJ
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div
+                                  key={d}
+                                  className="flex h-7 items-center justify-center rounded-md border border-dashed border-sky-400 bg-sky-50/60 px-1 text-[8px] font-bold text-sky-700"
+                                  title={`Adjacent Seat (${adjInfo.side}): Vacant / Single Seat`}
+                                >
+                                  OPEN
                                 </div>
                               );
                             }
