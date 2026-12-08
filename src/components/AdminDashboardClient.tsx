@@ -1321,11 +1321,6 @@ export function AdminDashboardClient({
                 </div>
               </section>
 
-              {/* Built-in QR Code Poster Generator */}
-              <div className="order-7 lg:order-none">
-                <QrPosterCard examTitle={summary?.datasets[0]?.examTitle} />
-              </div>
-
               {/* Published Examination Schedules Card & Room Inspector */}
               <section className="order-6 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 lg:order-none">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1644,6 +1639,11 @@ export function AdminDashboardClient({
                   </p>
                 )}
               </section>
+
+              {/* Built-in QR Code Poster Generator */}
+              <div className="order-7 lg:order-none">
+                <QrPosterCard examTitle={summary?.datasets[0]?.examTitle} />
+              </div>
 
               {/* Portal Availability Control Card */}
               <section className="order-9 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 lg:order-none">
