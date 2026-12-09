@@ -22,18 +22,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (
-      file.type &&
-      file.type !== "application/pdf" &&
-      !file.name.toLowerCase().endsWith(".pdf")
-    ) {
+    const isPdfMime = file.type === "application/pdf";
+    const isPdfName = file.name.toLowerCase().endsWith(".pdf");
+    if (!isPdfMime && !isPdfName) {
       return NextResponse.json(
-        { error: "Only PDF files (.pdf) are supported." },
+        { error: "Please select a valid .pdf seating plan file." },
         { status: 400 }
       );
     }
 
     const arrayBuffer = await file.arrayBuffer();
+    const headerSlice = Buffer.from(arrayBuffer.slice(0, 1024)).toString("latin1");
+    if (!headerSlice.includes("%PDF-")) {
+      return NextResponse.json(
+        { error: "Please select a valid .pdf seating plan file." },
+        { status: 400 }
+      );
+    }
     const parsed = await parseSeatingPdf(new Uint8Array(arrayBuffer), {
       sourceFilename: file.name || "seating-plan.pdf",
     });

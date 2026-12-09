@@ -413,6 +413,30 @@ export function AdminDashboardClient({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const isPdfName = file.name.toLowerCase().endsWith(".pdf");
+    const isPdfMime = file.type === "application/pdf";
+    let hasPdfHeader = false;
+    if (isPdfName || isPdfMime) {
+      try {
+        const headText = await file.slice(0, 1024).text();
+        hasPdfHeader = headText.includes("%PDF-");
+      } catch {
+        hasPdfHeader = false;
+      }
+    }
+
+    if ((!isPdfName && !isPdfMime) || !hasPdfHeader) {
+      const msg = "Please select a valid .pdf seating plan file.";
+      setSelectedFileName(null);
+      setParsedPreview(null);
+      setParseError(msg);
+      setStatusBanner({ type: "error", text: msg });
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+      return;
+    }
+
     setSelectedFileName(file.name);
     setParsing(true);
     setParseError(null);
@@ -762,7 +786,7 @@ export function AdminDashboardClient({
                   ref={fileInputRef}
                   id="pdf-upload-input"
                   type="file"
-                  accept="application/pdf"
+                  accept=".pdf,application/pdf,*/*"
                   onChange={handleFileChange}
                   className="sr-only"
                 />
